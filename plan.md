@@ -1,0 +1,61 @@
+# 开发计划
+
+## 功能整体
+
+- [x] 联网电脑执行 `collect`, 生成包含 `manifest.json` 和包文件的 `.tar.gz` 归档.
+- [x] 用户把归档复制到内网电脑.
+- [x] 内网电脑执行 `upload`, 只依赖归档内容上传到 Gitea Package Registry.
+- [x] `manifest.json` 是 `collect` 和 `upload` 之间的唯一数据契约.
+
+## 公用需求
+
+- [x] MVP 版支持 npm, PyPI, Go, Conda 四类包管理器的真实包文件收集.
+- [x] MVP 版支持 npm, PyPI, Go, Conda 四类包管理器上传到 Gitea Package Registry.
+- [x] `pkgcol init` 修改用户级 registry 配置前输出警告, 并要求用户手动确认.
+- [ ] 为 `init` 增加用户级 registry 配置备份.
+- [ ] 提供 `pkgcol restore [manager]`, 用于恢复 `pkgcol init` 备份的用户级 registry 配置.
+- [ ] 后续新增配置项也必须先告警再修改用户级配置.
+- [ ] 上传前校验 `manifest.json` 中每个包的必要字段.
+- [ ] 为包文件增加可选 `sha256` 记录和校验.
+- [ ] 在认证或权限失败时提示 token 需要 Gitea `write:package` 权限.
+- [ ] 统一分类常见上传错误, 包括 `400`, `401`, `403`, `404`, `409`.
+
+## 公用架构
+
+- [x] `collect` 负责调用包管理器能力收集真实包文件并写入归档.
+- [x] `upload` 负责读取归档和 `manifest.json`, 不依赖联网机器上的项目目录.
+- [ ] 保持 `upload` 不重新解析项目依赖文件.
+
+## 公用方案
+
+- [ ] 最终版支持所有包管理器优先复用 cache 中已有的真实包文件, 找不到时用对应包管理器下载后再收集.
+
+## npm 方案
+
+- [x] `collect` 支持 npm 真实包文件收集.
+- [x] `upload` 支持 npm 包上传到 Gitea Package Registry.
+- [ ] npm 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+
+## PyPI 方案
+
+- [x] `collect` 支持 PyPI 真实包文件收集.
+- [x] `upload` 支持 PyPI 包上传到 Gitea Package Registry.
+- [ ] PyPI 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+
+## Go 方案
+
+- [x] `collect` 支持 Go 真实包文件收集.
+- [x] `upload` 支持 Go 包上传到 Gitea Package Registry.
+- [ ] Go 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+
+## Conda 方案
+
+- [x] `collect` 从当前 Conda 环境的 explicit 清单收集 `.conda` 或 `.tar.bz2` 包文件.
+- [x] `collect` 支持用户指定 `conda list --explicit` 生成的清单文件.
+- [x] `collect` 在 cache 中找不到包文件时, 调用 Conda 下载后再收集.
+- [x] `collect` 在 `manifest.json` 中记录包文件名, 包名, 版本, build, 平台和 channel.
+- [x] `upload` 支持 Conda 包上传到 Gitea Package Registry.
+- [ ] 支持从 `environment.yml` 求解并收集.
+- [ ] 使用用户级正常安装的 Conda 或 Miniforge, 不在本项目目录安装 Conda 环境.
+- [ ] 第一版一次只处理一个平台.
+- [ ] 要求 channel 显式配置, 避免收集到非预期来源的包.

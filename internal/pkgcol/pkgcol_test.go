@@ -1,0 +1,380 @@
+package pkgcol
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeDeps struct {
+	now     time.Time
+	stdin   *strings.Reader
+	stdout  bytes.Buffer
+	calls   []commandCall
+	handler func(commandCall) (string, error)
+}
+
+type commandCall struct {
+	Dir  string
+	Env  []string
+	Name string
+	Args []string
+}
+
+func (f *fakeDeps) RunCommand(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	call := commandCall{Dir: dir, Env: append([]string{}, env...), Name: name, Args: append([]string{}, args...)}
+	f.calls = append(f.calls, call)
+	if f.handler != nil {
+		return f.handler(call)
+	}
+	return "", nil
+}
+
+func (f *fakeDeps) Now() time.Time {
+	if f.now.IsZero() {
+		return time.Date(2026, 4, 29, 0, 0, 0, 0, time.UTC)
+	}
+	return f.now
+}
+
+func (f *fakeDeps) Stdin() io.Reader {
+	if f.stdin == nil {
+		return strings.NewReader("")
+	}
+	return f.stdin
+}
+
+func (f *fakeDeps) Stdout() io.Writer { return &f.stdout }
+
+func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0","@scope/pkg":"2.0.0"}},"node_modules/left-pad":{"version":"1.3.0"},"node_modules/@scope/pkg":{"version":"2.0.0"}}}`
+	if err := os.WriteFile("package-lock.json", []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "npm" || !reflect.DeepEqual(call.Args[:1], []string{"pack"}) {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		filename := "left-pad-1.3.0.tgz"
+		if call.Args[1] == "@scope/pkg@2.0.0" {
+			filename = "scope-pkg-2.0.0.tgz"
+		}
+		return filename, os.WriteFile(filepath.Join(call.Dir, filename), []byte("tgz"), 0644)
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "npm", Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	if len(manifest.Packages) != 2 {
+		t.Fatalf("packages length = %d", len(manifest.Packages))
+	}
+	assertHasFile(t, files, "manifest.json")
+	assertHasFile(t, files, "npm/left-pad-1.3.0.tgz")
+	assertHasFile(t, files, "npm/scope-pkg-2.0.0.tgz")
+	if manifest.CreatedBy != "pkgcol" || manifest.Schema != 1 {
+		t.Fatalf("bad manifest: %#v", manifest)
+	}
+}
+
+func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	req := filepath.Join(dir, "requirements.txt")
+	if err := os.WriteFile(req, []byte("requests==2.31.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		want := []string{"-m", "pip", "download", "--dest"}
+		if call.Name != "python" || !reflect.DeepEqual(call.Args[:4], want) || call.Args[5] != "-r" || call.Args[6] != req {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		return "", os.WriteFile(filepath.Join(call.Args[4], "requests-2.31.0-py3-none-any.whl"), []byte("wheel"), 0644)
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "pypi", File: req, Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	assertHasFile(t, files, "pypi/requests-2.31.0-py3-none-any.whl")
+	if got := manifest.Packages[0]; got.Name != "requests" || got.Version != "2.31.0" {
+		t.Fatalf("bad package: %#v", got)
+	}
+}
+
+func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
+	dir := t.TempDir()
+	gomod := filepath.Join(dir, "go.mod")
+	zipPath := filepath.Join(dir, "cache.zip")
+	if err := os.WriteFile(gomod, []byte("module demo\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zipPath, []byte("zip"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "go" || !reflect.DeepEqual(call.Args, []string{"mod", "download", "-json", "all"}) || call.Dir != dir {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		return `{"Path":"example.com/mod","Version":"v1.2.3","Zip":"` + zipPath + `"}` + "\n", nil
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "go", File: gomod, Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	assertHasFile(t, files, "go/example.com_mod@v1.2.3.zip")
+	if got := manifest.Packages[0]; got.Name != "example.com/mod" || got.Version != "v1.2.3" {
+		t.Fatalf("bad package: %#v", got)
+	}
+}
+
+func TestCollectCondaUsesCacheAndDownloadsMissingPackages(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "pkgs")
+	if err := os.MkdirAll(cache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "cached-pkg-1.0.0-0.conda"), []byte("cached"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	explicit := strings.Join([]string{
+		"@EXPLICIT",
+		"https://conda.anaconda.org/conda-forge/noarch/cached-pkg-1.0.0-0.conda",
+		"https://conda.anaconda.org/conda-forge/linux-64/missing-pkg-2.0.0-h123_1.tar.bz2",
+		"",
+	}, "\n")
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		switch {
+		case call.Name == "conda" && reflect.DeepEqual(call.Args, []string{"list", "--explicit"}):
+			return explicit, nil
+		case call.Name == "conda" && reflect.DeepEqual(call.Args, []string{"info", "--json"}):
+			return `{"pkgs_dirs":["` + cache + `"]}`, nil
+		case call.Name == "conda" && len(call.Args) == 7 && reflect.DeepEqual(call.Args[:4], []string{"create", "--download-only", "--yes", "--prefix"}) && call.Args[4] != "" && call.Args[5] == "--file":
+			return "", os.WriteFile(filepath.Join(cache, "missing-pkg-2.0.0-h123_1.tar.bz2"), []byte("downloaded"), 0644)
+		default:
+			t.Fatalf("unexpected command: %#v", call)
+			return "", nil
+		}
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "conda", Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	assertHasFile(t, files, "conda/cached-pkg-1.0.0-0.conda")
+	assertHasFile(t, files, "conda/missing-pkg-2.0.0-h123_1.tar.bz2")
+	if len(manifest.Packages) != 2 {
+		t.Fatalf("packages length = %d", len(manifest.Packages))
+	}
+	got := manifest.Packages[1]
+	if got.Name != "missing-pkg" || got.Version != "2.0.0" || got.Metadata["build"] != "h123_1" || got.Metadata["platform"] != "linux-64" || got.Metadata["channel"] != "conda-forge" {
+		t.Fatalf("bad conda package: %#v", got)
+	}
+}
+
+func TestUploadNPMAndPyPIUseManifestCommands(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	manifest := Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{
+		{Manager: "npm", Name: "left-pad", Version: "1.3.0", Filename: "npm/left-pad-1.3.0.tgz"},
+		{Manager: "pypi", Name: "requests", Version: "2.31.0", Filename: "pypi/requests-2.31.0.whl"},
+	}}
+	writeTestArchive(t, archive, manifest, map[string][]byte{"npm/left-pad-1.3.0.tgz": []byte("npm"), "pypi/requests-2.31.0.whl": []byte("pypi")})
+	cfg := Config{GiteaURL: "https://gitea.local", Owner: "shared", Username: "u", Token: "t"}
+	deps := &fakeDeps{}
+	if err := Upload(context.Background(), archive, cfg, deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps.calls) != 2 {
+		t.Fatalf("calls length = %d", len(deps.calls))
+	}
+	if deps.calls[0].Name != "npm" || deps.calls[0].Args[0] != "publish" || deps.calls[0].Args[2] != "--registry" || deps.calls[0].Args[3] != "https://gitea.local/api/packages/shared/npm/" {
+		t.Fatalf("bad npm call: %#v", deps.calls[0])
+	}
+	if deps.calls[1].Name != "twine" || !reflect.DeepEqual(deps.calls[1].Env, []string{"TWINE_USERNAME=u", "TWINE_PASSWORD=t"}) || deps.calls[1].Args[2] != "https://gitea.local/api/packages/shared/pypi" {
+		t.Fatalf("bad pypi call: %#v", deps.calls[1])
+	}
+}
+
+func TestUploadGoUsesHTTPPutAndSkipsConflict(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	manifest := Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{{Manager: "go", Name: "example.com/mod", Version: "v1.0.0", Filename: "go/mod.zip"}}}
+	writeTestArchive(t, archive, manifest, map[string][]byte{"go/mod.zip": []byte("zip-body")})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/api/packages/shared/go/upload" {
+			t.Fatalf("bad request: %s %s", r.Method, r.URL.Path)
+		}
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "u" || p != "t" {
+			t.Fatalf("bad auth")
+		}
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != "zip-body" {
+			t.Fatalf("bad body: %q", body)
+		}
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	cfg := Config{GiteaURL: server.URL, Owner: "shared", Username: "u", Token: "t"}
+	if err := Upload(context.Background(), archive, cfg, &fakeDeps{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestValidateArchiveNameRejectsParentSegment(t *testing.T) {
+	if err := validateArchiveName("npm/../evil.tgz"); err == nil {
+		t.Fatal("expected parent segment error")
+	}
+}
+
+func TestExtractArchiveRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "bad.tar.gz")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "../evil", Mode: 0644, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	tw.Close()
+	gz.Close()
+	if err := os.WriteFile(archive, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := extractArchive(archive, filepath.Join(dir, "out"))
+	if err == nil {
+		t.Fatal("expected traversal error")
+	}
+}
+
+func TestInitRequiresConfirmationBeforeCommand(t *testing.T) {
+	deps := &fakeDeps{stdin: strings.NewReader("no\n")}
+	err := Init(context.Background(), "npm", "https://gitea.local", Config{Owner: "shared"}, deps)
+	if err == nil || len(deps.calls) != 0 {
+		t.Fatalf("expected cancel without command, err=%v calls=%d", err, len(deps.calls))
+	}
+	deps = &fakeDeps{stdin: strings.NewReader("yes\n")}
+	if err := Init(context.Background(), "npm", "https://gitea.local", Config{Owner: "shared"}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps.calls) != 1 || deps.calls[0].Name != "npm" || deps.calls[0].Args[3] != "https://gitea.local/api/packages/shared/npm/" {
+		t.Fatalf("bad init call: %#v", deps.calls)
+	}
+}
+
+func TestLoadConfigDefaultOwner(t *testing.T) {
+	t.Setenv("PKGCOL_GITEA_URL", "https://gitea.local/")
+	t.Setenv("PKGCOL_GITEA_OWNER", "")
+	t.Setenv("PKGCOL_GITEA_USERNAME", "u")
+	t.Setenv("PKGCOL_GITEA_TOKEN", "t")
+	cfg := LoadConfig()
+	if cfg.Owner != defaultOwner || cfg.GiteaURL != "https://gitea.local" {
+		t.Fatalf("bad config: %#v", cfg)
+	}
+}
+
+func TestUploadRequiresManifestFile(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	manifest := Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{{Manager: "go", Name: "x", Version: "v1", Filename: "go/missing.zip"}}}
+	writeTestArchive(t, archive, manifest, nil)
+	cfg := Config{GiteaURL: "https://gitea.local", Owner: "shared", Username: "u", Token: "t"}
+	err := Upload(context.Background(), archive, cfg, &fakeDeps{})
+	if err == nil || !strings.Contains(err.Error(), "manifest 文件不存在") {
+		t.Fatalf("expected missing file error, got %v", err)
+	}
+}
+
+func readTestArchive(t *testing.T, archive string) (Manifest, map[string][]byte) {
+	t.Helper()
+	f, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	files := map[string][]byte{}
+	var manifest Manifest
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[h.Name] = data
+		if h.Name == "manifest.json" {
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return manifest, files
+}
+
+func assertHasFile(t *testing.T, files map[string][]byte, name string) {
+	t.Helper()
+	if _, ok := files[name]; !ok {
+		t.Fatalf("archive missing %s, has %#v", name, files)
+	}
+}
+
+func writeTestArchive(t *testing.T, archive string, manifest Manifest, files map[string][]byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(archive), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	defer gz.Close()
+	tw := tar.NewWriter(gz)
+	defer tw.Close()
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTarBytes(tw, "manifest.json", data); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := writeTarBytes(tw, name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
