@@ -1,0 +1,42 @@
+# Go build outputs
+/pkgcol
+*.exe
+*.test
+*.out
+
+# Coverage and profiling
+coverage.out
+*.coverprofile
+*.prof
+
+# Build and temporary directories
+/bin/
+/build/
+/dist/
+/tmp/
+/.tmp/
+/.cache/
+/.pkgcol-cache/
+
+# Repacked package artifacts generated during local testing
+*.tgz
+*.whl
+*.tar.bz2
+*.conda
+
+# Local configuration and secrets
+.env
+.env.*
+*.local
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+.codex
+test-playground
+.VSCodeCounter
