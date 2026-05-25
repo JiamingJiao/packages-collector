@@ -33,11 +33,17 @@ type commandCall struct {
 	Args []string
 }
 
-func (f *fakeDeps) RunCommand(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+func (f *fakeDeps) RunCommand(ctx context.Context, dir string, env []string, output io.Writer, name string, args ...string) (string, error) {
 	call := commandCall{Dir: dir, Env: append([]string{}, env...), Name: name, Args: append([]string{}, args...)}
 	f.calls = append(f.calls, call)
 	if f.handler != nil {
-		return f.handler(call)
+		out, err := f.handler(call)
+		if out != "" {
+			if _, writeErr := io.WriteString(output, out); writeErr != nil {
+				return out, writeErr
+			}
+		}
+		return out, err
 	}
 	return "", nil
 }
@@ -93,6 +99,12 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 	if manifest.CreatedBy != "pkgcol" || manifest.Schema != 1 {
 		t.Fatalf("bad manifest: %#v", manifest)
 	}
+	assertStdoutContains(t, deps, "包管理器: npm")
+	assertStdoutContains(t, deps, "读取配置文件: "+filepath.Join(dir, "package-lock.json"))
+	assertStdoutContains(t, deps, "执行命令: npm pack left-pad@1.3.0")
+	assertStdoutContains(t, deps, "left-pad-1.3.0.tgz")
+	assertStdoutContains(t, deps, "纳入归档: npm left-pad 1.3.0 npm/left-pad-1.3.0.tgz")
+	assertStdoutContains(t, deps, "写入归档: "+out)
 }
 
 func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
@@ -117,6 +129,11 @@ func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
 	if got := manifest.Packages[0]; got.Name != "requests" || got.Version != "2.31.0" {
 		t.Fatalf("bad package: %#v", got)
 	}
+	assertStdoutContains(t, deps, "包管理器: pypi")
+	assertStdoutContains(t, deps, "读取配置文件: "+req)
+	assertStdoutContains(t, deps, "执行命令: python -m pip download --dest")
+	assertStdoutContains(t, deps, "纳入归档: pypi requests 2.31.0 pypi/requests-2.31.0-py3-none-any.whl")
+	assertStdoutContains(t, deps, "写入归档: "+out)
 }
 
 func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
@@ -144,6 +161,12 @@ func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
 	if got := manifest.Packages[0]; got.Name != "example.com/mod" || got.Version != "v1.2.3" {
 		t.Fatalf("bad package: %#v", got)
 	}
+	assertStdoutContains(t, deps, "包管理器: go")
+	assertStdoutContains(t, deps, "读取配置文件: "+gomod)
+	assertStdoutContains(t, deps, "执行命令: go mod download -json all")
+	assertStdoutContains(t, deps, `"Path":"example.com/mod"`)
+	assertStdoutContains(t, deps, "纳入归档: go example.com/mod v1.2.3 go/example.com_mod@v1.2.3.zip")
+	assertStdoutContains(t, deps, "写入归档: "+out)
 }
 
 func TestCollectCondaUsesCacheAndDownloadsMissingPackages(t *testing.T) {
@@ -188,6 +211,13 @@ func TestCollectCondaUsesCacheAndDownloadsMissingPackages(t *testing.T) {
 	if got.Name != "missing-pkg" || got.Version != "2.0.0" || got.Metadata["build"] != "h123_1" || got.Metadata["platform"] != "linux-64" || got.Metadata["channel"] != "conda-forge" {
 		t.Fatalf("bad conda package: %#v", got)
 	}
+	assertStdoutContains(t, deps, "包管理器: conda")
+	assertStdoutContains(t, deps, "读取配置文件: conda list --explicit")
+	assertStdoutContains(t, deps, "执行命令: conda list --explicit")
+	assertStdoutContains(t, deps, "执行命令: conda info --json")
+	assertStdoutContains(t, deps, "执行命令: conda create --download-only --yes --prefix")
+	assertStdoutContains(t, deps, "纳入归档: conda cached-pkg 1.0.0 conda/cached-pkg-1.0.0-0.conda")
+	assertStdoutContains(t, deps, "写入归档: "+out)
 }
 
 func TestUploadNPMAndPyPIUseManifestCommands(t *testing.T) {
@@ -212,6 +242,12 @@ func TestUploadNPMAndPyPIUseManifestCommands(t *testing.T) {
 	if deps.calls[1].Name != "twine" || !reflect.DeepEqual(deps.calls[1].Env, []string{"TWINE_USERNAME=u", "TWINE_PASSWORD=t"}) || deps.calls[1].Args[2] != "https://gitea.local/api/packages/shared/pypi" {
 		t.Fatalf("bad pypi call: %#v", deps.calls[1])
 	}
+	assertStdoutContains(t, deps, "读取归档: "+archive)
+	assertStdoutContains(t, deps, "读取 manifest.json: 2 个包")
+	assertStdoutContains(t, deps, "上传包: npm left-pad 1.3.0 npm/left-pad-1.3.0.tgz")
+	assertStdoutContains(t, deps, "执行命令: npm publish")
+	assertStdoutContains(t, deps, "上传包: pypi requests 2.31.0 pypi/requests-2.31.0.whl")
+	assertStdoutContains(t, deps, "执行命令: twine upload")
 }
 
 func TestUploadGoUsesHTTPPutAndSkipsConflict(t *testing.T) {
@@ -235,9 +271,42 @@ func TestUploadGoUsesHTTPPutAndSkipsConflict(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := Config{GiteaURL: server.URL, Owner: "shared", Username: "u", Token: "t"}
-	if err := Upload(context.Background(), archive, cfg, &fakeDeps{}); err != nil {
+	deps := &fakeDeps{}
+	if err := Upload(context.Background(), archive, cfg, deps); err != nil {
 		t.Fatal(err)
 	}
+	assertStdoutContains(t, deps, "上传包: go example.com/mod v1.0.0 go/mod.zip")
+	assertStdoutContains(t, deps, "上传目标: "+server.URL+"/api/packages/shared/go/upload")
+}
+
+func TestOSDepsRunCommandStreamsOutput(t *testing.T) {
+	var out bytes.Buffer
+	got, err := OSDeps{}.RunCommand(context.Background(), "", nil, &out, "sh", "-c", "printf stdout; printf stderr >&2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "stdout") || !strings.Contains(got, "stderr") || got != out.String() {
+		t.Fatalf("bad output: returned %q streamed %q", got, out.String())
+	}
+}
+
+func TestRunHelpPrintsUsage(t *testing.T) {
+	deps := &fakeDeps{}
+	if err := Run([]string{"--help"}, deps); err != nil {
+		t.Fatal(err)
+	}
+	assertStdoutContains(t, deps, "Usage: pkgcol <command> [args]")
+	assertStdoutContains(t, deps, "collect [manager] [file] --output deps.pkgcol.tar.gz")
+}
+
+func TestRunSubcommandHelpReturnsSuccess(t *testing.T) {
+	deps := &fakeDeps{}
+	if err := Run([]string{"collect", "--help"}, deps); err != nil {
+		t.Fatal(err)
+	}
+	assertStdoutContains(t, deps, "Usage of collect:")
+	assertStdoutContains(t, deps, "-output")
+	assertStdoutContains(t, deps, "output archive path")
 }
 
 func TestValidateArchiveNameRejectsParentSegment(t *testing.T) {
@@ -348,6 +417,13 @@ func assertHasFile(t *testing.T, files map[string][]byte, name string) {
 	t.Helper()
 	if _, ok := files[name]; !ok {
 		t.Fatalf("archive missing %s, has %#v", name, files)
+	}
+}
+
+func assertStdoutContains(t *testing.T, deps *fakeDeps, want string) {
+	t.Helper()
+	if !strings.Contains(deps.stdout.String(), want) {
+		t.Fatalf("stdout missing %q, got:\n%s", want, deps.stdout.String())
 	}
 }
 

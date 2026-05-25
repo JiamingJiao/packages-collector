@@ -5,28 +5,56 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"path/filepath"
 )
 
+// Run 根据命令行参数执行 pkgcol 子命令, args 是不含程序名的参数, deps 提供系统依赖.
 func Run(args []string, deps Deps) error {
 	if len(args) == 0 {
-		return errors.New("用法: pkgcol <collect|upload|init> ...")
+		return errors.New("usage: pkgcol <collect|upload|init> ...")
 	}
 	switch args[0] {
+	case "--help", "-h", "help":
+		printUsage(deps.Stdout())
+		return nil
 	case "collect":
-		return runCollect(args[1:], deps)
+		return ignoreHelp(runCollect(args[1:], deps))
 	case "upload":
-		return runUpload(args[1:], deps)
+		return ignoreHelp(runUpload(args[1:], deps))
 	case "init":
-		return runInit(args[1:], deps)
+		return ignoreHelp(runInit(args[1:], deps))
 	default:
-		return fmt.Errorf("未知命令: %s", args[0])
+		return fmt.Errorf("unknown command: %s", args[0])
 	}
 }
 
+// printUsage 将顶层帮助信息写入 output, output 是帮助信息输出目标.
+func printUsage(output io.Writer) {
+	fmt.Fprint(output, `Usage: pkgcol <command> [args]
+
+Commands:
+  collect [manager] [file] --output deps.pkgcol.tar.gz
+  upload <deps.pkgcol.tar.gz>
+  init [manager] [url]
+
+manager can be npm, pypi, go, or conda.
+`)
+}
+
+// ignoreHelp 将 flag.ErrHelp 转为成功结果, err 是子命令解析参数时返回的错误.
+func ignoreHelp(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
+// runCollect 解析 collect 参数并执行依赖收集, args 是 collect 后面的命令行参数.
 func runCollect(args []string, deps Deps) error {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
-	output := fs.String("output", "deps.pkgcol.tar.gz", "输出压缩包路径")
+	fs.SetOutput(deps.Stdout())
+	output := fs.String("output", "deps.pkgcol.tar.gz", "output archive path")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -40,19 +68,21 @@ func runCollect(args []string, deps Deps) error {
 		file = pos[1]
 	}
 	if len(pos) > 2 {
-		return errors.New("collect 参数过多")
+		return errors.New("too many collect arguments")
 	}
 	return Collect(context.Background(), CollectOptions{Manager: manager, File: file, Output: *output}, deps)
 }
 
+// runUpload 解析 upload 参数并执行归档上传, args 是 upload 后面的命令行参数.
 func runUpload(args []string, deps Deps) error {
 	fs := flag.NewFlagSet("upload", flag.ContinueOnError)
+	fs.SetOutput(deps.Stdout())
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	pos := fs.Args()
 	if len(pos) != 1 {
-		return errors.New("用法: pkgcol upload <deps.pkgcol.tar.gz>")
+		return errors.New("usage: pkgcol upload <deps.pkgcol.tar.gz>")
 	}
 	archive, err := filepath.Abs(pos[0])
 	if err != nil {
@@ -61,8 +91,10 @@ func runUpload(args []string, deps Deps) error {
 	return Upload(context.Background(), archive, LoadConfig(), deps)
 }
 
+// runInit 解析 init 参数并执行 registry 初始化, args 是 init 后面的命令行参数.
 func runInit(args []string, deps Deps) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(deps.Stdout())
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -76,7 +108,7 @@ func runInit(args []string, deps Deps) error {
 		url = pos[1]
 	}
 	if len(pos) > 2 {
-		return errors.New("init 参数过多")
+		return errors.New("too many init arguments")
 	}
 	return Init(context.Background(), manager, url, LoadConfig(), deps)
 }

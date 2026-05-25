@@ -22,8 +22,14 @@ func Upload(ctx context.Context, archive string, cfg Config, deps Deps) error {
 		return err
 	}
 	defer os.RemoveAll(staging)
+	if err := infof(deps, "读取归档: %s", archive); err != nil {
+		return err
+	}
 	manifest, err := extractArchive(archive, staging)
 	if err != nil {
+		return err
+	}
+	if err := infof(deps, "读取 manifest.json: %d 个包", len(manifest.Packages)); err != nil {
 		return err
 	}
 	for _, pkg := range manifest.Packages {
@@ -34,19 +40,22 @@ func Upload(ctx context.Context, archive string, cfg Config, deps Deps) error {
 		if _, err := os.Stat(path); err != nil {
 			return fmt.Errorf("manifest 文件不存在: %s", pkg.Filename)
 		}
+		if err := infof(deps, "上传包: %s %s %s %s", pkg.Manager, pkg.Name, pkg.Version, pkg.Filename); err != nil {
+			return err
+		}
 		switch pkg.Manager {
 		case "npm":
 			err = uploadNPM(ctx, path, cfg, deps)
 		case "pypi":
 			err = uploadPyPI(ctx, path, cfg, deps)
 		case "go":
-			err = uploadHTTP(ctx, path, registryURL(cfg, "go"), cfg)
+			err = uploadHTTP(ctx, path, registryURL(cfg, "go"), cfg, deps)
 		case "conda":
 			channel := pkg.Metadata["channel"]
 			if channel == "" {
 				return errors.New("conda 包缺少 channel 元数据")
 			}
-			err = uploadHTTP(ctx, path, registryURL(cfg, "conda")+"/"+url.PathEscape(channel)+"/"+url.PathEscape(filepath.Base(pkg.Filename)), cfg)
+			err = uploadHTTP(ctx, path, registryURL(cfg, "conda")+"/"+url.PathEscape(channel)+"/"+url.PathEscape(filepath.Base(pkg.Filename)), cfg, deps)
 		default:
 			err = fmt.Errorf("未知包管理器: %s", pkg.Manager)
 		}
@@ -83,7 +92,7 @@ func uploadNPM(ctx context.Context, file string, cfg Config, deps Deps) error {
 	if err := os.WriteFile(npmrc, []byte(npmRC(cfg)), 0600); err != nil {
 		return err
 	}
-	_, err = deps.RunCommand(ctx, filepath.Dir(file), []string{"NPM_CONFIG_USERCONFIG=" + npmrc}, "npm", "publish", file, "--registry", registryURL(cfg, "npm"))
+	_, err = runCommand(ctx, deps, filepath.Dir(file), []string{"NPM_CONFIG_USERCONFIG=" + npmrc}, "npm", "publish", file, "--registry", registryURL(cfg, "npm"))
 	if isExistsError(err) {
 		return nil
 	}
@@ -96,14 +105,17 @@ func npmRC(cfg Config) string {
 }
 
 func uploadPyPI(ctx context.Context, file string, cfg Config, deps Deps) error {
-	_, err := deps.RunCommand(ctx, filepath.Dir(file), []string{"TWINE_USERNAME=" + cfg.Username, "TWINE_PASSWORD=" + cfg.Token}, "twine", "upload", "--repository-url", registryURL(cfg, "pypi"), file)
+	_, err := runCommand(ctx, deps, filepath.Dir(file), []string{"TWINE_USERNAME=" + cfg.Username, "TWINE_PASSWORD=" + cfg.Token}, "twine", "upload", "--repository-url", registryURL(cfg, "pypi"), file)
 	if isExistsError(err) {
 		return nil
 	}
 	return err
 }
 
-func uploadHTTP(ctx context.Context, file string, rawURL string, cfg Config) error {
+func uploadHTTP(ctx context.Context, file string, rawURL string, cfg Config, deps Deps) error {
+	if err := infof(deps, "上传目标: %s", rawURL); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return err

@@ -16,7 +16,10 @@ func collectPyPI(ctx context.Context, file string, staging string, deps Deps) (c
 	if err != nil {
 		return collectResult{}, err
 	}
-	if _, err := deps.RunCommand(ctx, filepath.Dir(abs), nil, "python", "-m", "pip", "download", "--dest", staging, "-r", abs); err != nil {
+	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		return collectResult{}, err
+	}
+	if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "python", "-m", "pip", "download", "--dest", staging, "-r", abs); err != nil {
 		return collectResult{}, err
 	}
 	matches, err := packageFiles(staging, []string{".whl", ".tar.gz", ".zip"})
@@ -29,6 +32,9 @@ func collectPyPI(ctx context.Context, file string, staging string, deps Deps) (c
 		base := filepath.Base(src)
 		name, version := parsePythonFilename(base)
 		archiveName := "pypi/" + base
+		if err := infof(deps, "纳入归档: pypi %s %s %s", name, version, archiveName); err != nil {
+			return collectResult{}, err
+		}
 		files[archiveName] = src
 		packages = append(packages, Package{Manager: "pypi", Name: name, Version: version, Filename: archiveName, Metadata: map[string]string{}})
 	}
