@@ -26,7 +26,10 @@ func collectGo(ctx context.Context, file string, staging string, deps Deps) (col
 	if err != nil {
 		return collectResult{}, err
 	}
-	out, err := deps.RunCommand(ctx, filepath.Dir(abs), nil, "go", "mod", "download", "-json", "all")
+	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		return collectResult{}, err
+	}
+	out, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "go", "mod", "download", "-json", "all")
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -50,6 +53,9 @@ func collectGo(ctx context.Context, file string, staging string, deps Deps) (col
 			return collectResult{}, err
 		}
 		archiveName := "go/" + base
+		if err := infof(deps, "纳入归档: go %s %s %s", item.Path, item.Version, archiveName); err != nil {
+			return collectResult{}, err
+		}
 		files[archiveName] = dst
 		packages = append(packages, Package{Manager: "go", Name: item.Path, Version: item.Version, Filename: archiveName, Metadata: map[string]string{}})
 	}

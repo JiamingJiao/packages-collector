@@ -42,16 +42,16 @@ func Init(ctx context.Context, manager string, rawURL string, cfg Config, deps D
 func initManager(ctx context.Context, manager string, cfg Config, deps Deps) error {
 	switch manager {
 	case "npm":
-		_, err := deps.RunCommand(ctx, "", nil, "npm", "config", "set", "registry", registryURL(cfg, "npm"))
+		_, err := runCommand(ctx, deps, "", nil, "npm", "config", "set", "registry", registryURL(cfg, "npm"))
 		return err
 	case "pypi":
-		_, err := deps.RunCommand(ctx, "", nil, "python", "-m", "pip", "config", "set", "global.index-url", strings.TrimSuffix(registryURL(cfg, "pypi"), "/upload")+"/simple")
+		_, err := runCommand(ctx, deps, "", nil, "python", "-m", "pip", "config", "set", "global.index-url", strings.TrimSuffix(registryURL(cfg, "pypi"), "/upload")+"/simple")
 		return err
 	case "go":
-		_, err := deps.RunCommand(ctx, "", nil, "go", "env", "-w", "GOPROXY="+strings.TrimSuffix(registryURL(cfg, "go"), "/upload"))
+		_, err := runCommand(ctx, deps, "", nil, "go", "env", "-w", "GOPROXY="+strings.TrimSuffix(registryURL(cfg, "go"), "/upload"))
 		return err
 	case "conda":
-		_, err := deps.RunCommand(ctx, "", nil, "conda", "config", "--add", "channels", registryURL(cfg, "conda"))
+		_, err := runCommand(ctx, deps, "", nil, "conda", "config", "--add", "channels", registryURL(cfg, "conda"))
 		return err
 	default:
 		return fmt.Errorf("未知包管理器: %s", manager)

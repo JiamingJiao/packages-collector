@@ -7,7 +7,7 @@ import (
 )
 
 type Deps interface {
-	RunCommand(ctx context.Context, dir string, env []string, name string, args ...string) (string, error)
+	RunCommand(ctx context.Context, dir string, env []string, output io.Writer, name string, args ...string) (string, error)
 	Now() time.Time
 	Stdin() io.Reader
 	Stdout() io.Writer

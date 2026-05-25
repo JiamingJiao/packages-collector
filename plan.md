@@ -19,6 +19,13 @@
 - [ ] 为包文件增加可选 `sha256` 记录和校验.
 - [ ] 在认证或权限失败时提示 token 需要 Gitea `write:package` 权限.
 - [ ] 统一分类常见上传错误, 包括 `400`, `401`, `403`, `404`, `409`.
+- [x] `collect` 输出读取的包管理配置文件, 包括 `package-lock.json`, `package.json`, `requirements.txt`, `go.mod` 和 Conda explicit 清单.
+- [x] `collect` 和 `upload` 输出正在执行的外部命令.
+- [x] `collect` 和 `upload` 实时输出外部命令的 stdout 和 stderr.
+- [x] `collect` 输出识别到的包管理器和写入的归档路径.
+- [x] `upload` 输出读取的归档路径和 `manifest.json` 中的包数量.
+- [x] `collect` 和 `upload` 输出当前纳入归档或上传的包.
+- [x] `pkgcol --help` 输出英文顶层用法, 子命令 `--help` 输出英文参数说明.
 
 ## 公用架构
 

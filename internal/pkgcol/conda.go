@@ -47,7 +47,7 @@ func collectConda(ctx context.Context, file string, staging string, deps Deps) (
 		if err := writeCondaExplicit(spec, missing); err != nil {
 			return collectResult{}, err
 		}
-		if _, err := deps.RunCommand(ctx, "", nil, "conda", "create", "--download-only", "--yes", "--prefix", filepath.Join(staging, "conda-download"), "--file", spec); err != nil {
+		if _, err := runCommand(ctx, deps, "", nil, "conda", "create", "--download-only", "--yes", "--prefix", filepath.Join(staging, "conda-download"), "--file", spec); err != nil {
 			return collectResult{}, err
 		}
 	}
@@ -59,6 +59,9 @@ func collectConda(ctx context.Context, file string, staging string, deps Deps) (
 			return collectResult{}, fmt.Errorf("conda 包未找到: %s", pkg.Filename)
 		}
 		archiveName := "conda/" + pkg.Filename
+		if err := infof(deps, "纳入归档: conda %s %s %s", pkg.Name, pkg.Version, archiveName); err != nil {
+			return collectResult{}, err
+		}
 		files[archiveName] = src
 		resultPackages = append(resultPackages, Package{
 			Manager:  "conda",
@@ -75,9 +78,19 @@ func collectConda(ctx context.Context, file string, staging string, deps Deps) (
 // loadCondaExplicit 读取 Conda explicit 清单, 输入参数为上下文, 清单路径和依赖, 输出清单文本和错误.
 func loadCondaExplicit(ctx context.Context, file string, deps Deps) (string, error) {
 	if file == "" {
-		return deps.RunCommand(ctx, "", nil, "conda", "list", "--explicit")
+		if err := infof(deps, "读取配置文件: conda list --explicit"); err != nil {
+			return "", err
+		}
+		return runCommand(ctx, deps, "", nil, "conda", "list", "--explicit")
 	}
-	data, err := os.ReadFile(file)
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(abs)
 	if err != nil {
 		return "", err
 	}
@@ -86,7 +99,7 @@ func loadCondaExplicit(ctx context.Context, file string, deps Deps) (string, err
 
 // loadCondaInfo 读取 Conda package cache 目录, 输入参数为上下文和依赖, 输出 Conda 信息和错误.
 func loadCondaInfo(ctx context.Context, deps Deps) (condaInfo, error) {
-	out, err := deps.RunCommand(ctx, "", nil, "conda", "info", "--json")
+	out, err := runCommand(ctx, deps, "", nil, "conda", "info", "--json")
 	if err != nil {
 		return condaInfo{}, err
 	}

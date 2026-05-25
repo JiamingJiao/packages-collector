@@ -28,6 +28,9 @@ func Collect(ctx context.Context, opts CollectOptions, deps Deps) error {
 			return err
 		}
 	}
+	if err := infof(deps, "包管理器: %s", manager); err != nil {
+		return err
+	}
 	staging, err := os.MkdirTemp("", "pkgcol-collect-")
 	if err != nil {
 		return err
@@ -50,6 +53,13 @@ func Collect(ctx context.Context, opts CollectOptions, deps Deps) error {
 		return err
 	}
 	manifest := Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: deps.Now().UTC(), Packages: result.Packages}
+	absOutput, err := filepath.Abs(opts.Output)
+	if err != nil {
+		return err
+	}
+	if err := infof(deps, "写入归档: %s", absOutput); err != nil {
+		return err
+	}
 	return writeArchive(opts.Output, manifest, result.Files)
 }
 

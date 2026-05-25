@@ -37,11 +37,17 @@ func collectNPM(ctx context.Context, file string, staging string, deps Deps) (co
 	if err != nil {
 		return collectResult{}, err
 	}
+	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		return collectResult{}, err
+	}
 	if filepath.Base(abs) == "package.json" {
-		if _, err := deps.RunCommand(ctx, filepath.Dir(abs), nil, "npm", "install", "--package-lock-only", "--ignore-scripts"); err != nil {
+		if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "npm", "install", "--package-lock-only", "--ignore-scripts"); err != nil {
 			return collectResult{}, err
 		}
 		abs = filepath.Join(filepath.Dir(abs), "package-lock.json")
+		if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+			return collectResult{}, err
+		}
 	}
 	items, err := parseNPMLock(abs)
 	if err != nil {
@@ -51,7 +57,7 @@ func collectNPM(ctx context.Context, file string, staging string, deps Deps) (co
 	packages := make([]Package, 0, len(items))
 	for _, it := range items {
 		before, _ := filepath.Glob(filepath.Join(staging, "*.tgz"))
-		if _, err := deps.RunCommand(ctx, staging, nil, "npm", "pack", it.Name+"@"+it.Version); err != nil {
+		if _, err := runCommand(ctx, deps, staging, nil, "npm", "pack", it.Name+"@"+it.Version); err != nil {
 			return collectResult{}, err
 		}
 		tgz, err := newestTGZ(staging, before)
@@ -59,6 +65,9 @@ func collectNPM(ctx context.Context, file string, staging string, deps Deps) (co
 			return collectResult{}, err
 		}
 		name := "npm/" + filepath.Base(tgz)
+		if err := infof(deps, "纳入归档: npm %s %s %s", it.Name, it.Version, name); err != nil {
+			return collectResult{}, err
+		}
 		files[name] = tgz
 		packages = append(packages, Package{Manager: "npm", Name: it.Name, Version: it.Version, Filename: name, Metadata: map[string]string{}})
 	}
