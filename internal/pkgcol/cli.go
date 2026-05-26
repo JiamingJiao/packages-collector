@@ -33,12 +33,21 @@ func Run(args []string, deps Deps) error {
 func printUsage(output io.Writer) {
 	fmt.Fprint(output, `Usage: pkgcol <command> [args]
 
+pkgcol collects dependency package files into an archive and uploads that archive to an internal Gitea Package Registry.
+
 Commands:
   collect [manager] [file] --output deps.pkgcol.tar.gz
+      Collect real package files from a project dependency file.
+      Example: pkgcol collect npm package-lock.json --output deps.pkgcol.tar.gz
   upload <deps.pkgcol.tar.gz>
+      Upload packages from a pkgcol archive to Gitea Package Registry.
+      Example: pkgcol upload deps.pkgcol.tar.gz
   init [manager] [url]
+      Configure user-level package registry settings for intranet use.
+      Example: pkgcol init npm https://gitea.local
 
-manager can be npm, pypi, go, or conda.
+Managers:
+  npm, pypi, go, conda
 `)
 }
 
