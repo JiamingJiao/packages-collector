@@ -25,7 +25,7 @@
 - [x] `collect` 输出识别到的包管理器和写入的归档路径.
 - [x] `upload` 输出读取的归档路径和 `manifest.json` 中的包数量.
 - [x] `collect` 和 `upload` 输出当前纳入归档或上传的包.
-- [x] `pkgcol --help` 输出英文顶层用法, 子命令 `--help` 输出英文参数说明.
+- [x] `pkgcol --help` 输出英文顶层用法, 命令作用和每个命令示例, 子命令 `--help` 输出英文参数说明.
 - [x] Windows 特有脚本 `.cmd`, `.bat`, `.ps1` 使用 CRLF 换行, 其他文本默认使用 LF.
 - [ ] 同时支持 Linux 和 Windows.
 

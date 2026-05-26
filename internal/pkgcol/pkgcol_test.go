@@ -337,7 +337,14 @@ func TestRunHelpPrintsUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertStdoutContains(t, deps, "Usage: pkgcol <command> [args]")
+	assertStdoutContains(t, deps, "pkgcol collects dependency package files into an archive")
 	assertStdoutContains(t, deps, "collect [manager] [file] --output deps.pkgcol.tar.gz")
+	assertStdoutContains(t, deps, "Collect real package files from a project dependency file.")
+	assertStdoutContains(t, deps, "Example: pkgcol collect npm package-lock.json --output deps.pkgcol.tar.gz")
+	assertStdoutContains(t, deps, "Upload packages from a pkgcol archive to Gitea Package Registry.")
+	assertStdoutContains(t, deps, "Example: pkgcol upload deps.pkgcol.tar.gz")
+	assertStdoutContains(t, deps, "Configure user-level package registry settings for intranet use.")
+	assertStdoutContains(t, deps, "Example: pkgcol init npm https://gitea.local")
 }
 
 func TestRunSubcommandHelpReturnsSuccess(t *testing.T) {
