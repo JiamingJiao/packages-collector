@@ -105,7 +105,8 @@ func npmRC(cfg Config) string {
 }
 
 func uploadPyPI(ctx context.Context, file string, cfg Config, deps Deps) error {
-	_, err := runCommand(ctx, deps, filepath.Dir(file), []string{"TWINE_USERNAME=" + cfg.Username, "TWINE_PASSWORD=" + cfg.Token}, "twine", "upload", "--repository-url", registryURL(cfg, "pypi"), file)
+	env := []string{"TWINE_USERNAME=" + cfg.Username, "TWINE_PASSWORD=" + cfg.Token, "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8"}
+	_, err := runCommand(ctx, deps, filepath.Dir(file), env, "twine", "upload", "--repository-url", registryURL(cfg, "pypi"), file)
 	if isExistsError(err) {
 		return nil
 	}
