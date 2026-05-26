@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -150,7 +151,8 @@ func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
 		if call.Name != "go" || !reflect.DeepEqual(call.Args, []string{"mod", "download", "-json", "all"}) || call.Dir != dir {
 			t.Fatalf("unexpected command: %#v", call)
 		}
-		return `{"Path":"example.com/mod","Version":"v1.2.3","Zip":"` + zipPath + `"}` + "\n", nil
+		data, err := json.Marshal(goDownload{Path: "example.com/mod", Version: "v1.2.3", Zip: zipPath})
+		return string(data) + "\n", err
 	}}
 	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
 	if err := Collect(context.Background(), CollectOptions{Manager: "go", File: gomod, Output: out}, deps); err != nil {
@@ -189,7 +191,8 @@ func TestCollectCondaUsesCacheAndDownloadsMissingPackages(t *testing.T) {
 		case call.Name == "conda" && reflect.DeepEqual(call.Args, []string{"list", "--explicit"}):
 			return explicit, nil
 		case call.Name == "conda" && reflect.DeepEqual(call.Args, []string{"info", "--json"}):
-			return `{"pkgs_dirs":["` + cache + `"]}`, nil
+			data, err := json.Marshal(condaInfo{PkgsDirs: []string{cache}})
+			return string(data), err
 		case call.Name == "conda" && len(call.Args) == 7 && reflect.DeepEqual(call.Args[:4], []string{"create", "--download-only", "--yes", "--prefix"}) && call.Args[4] != "" && call.Args[5] == "--file":
 			return "", os.WriteFile(filepath.Join(cache, "missing-pkg-2.0.0-h123_1.tar.bz2"), []byte("downloaded"), 0644)
 		default:
@@ -239,7 +242,7 @@ func TestUploadNPMAndPyPIUseManifestCommands(t *testing.T) {
 	if deps.calls[0].Name != "npm" || deps.calls[0].Args[0] != "publish" || deps.calls[0].Args[2] != "--registry" || deps.calls[0].Args[3] != "https://gitea.local/api/packages/shared/npm/" {
 		t.Fatalf("bad npm call: %#v", deps.calls[0])
 	}
-	if deps.calls[1].Name != "twine" || !reflect.DeepEqual(deps.calls[1].Env, []string{"TWINE_USERNAME=u", "TWINE_PASSWORD=t"}) || deps.calls[1].Args[2] != "https://gitea.local/api/packages/shared/pypi" {
+	if deps.calls[1].Name != "twine" || !reflect.DeepEqual(deps.calls[1].Env, []string{"TWINE_USERNAME=u", "TWINE_PASSWORD=t", "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8"}) || deps.calls[1].Args[2] != "https://gitea.local/api/packages/shared/pypi" {
 		t.Fatalf("bad pypi call: %#v", deps.calls[1])
 	}
 	assertStdoutContains(t, deps, "读取归档: "+archive)
@@ -279,15 +282,53 @@ func TestUploadGoUsesHTTPPutAndSkipsConflict(t *testing.T) {
 	assertStdoutContains(t, deps, "上传目标: "+server.URL+"/api/packages/shared/go/upload")
 }
 
+// TestOSDepsRunCommandStreamsOutput 验证真实命令执行会合并 stdout 和 stderr, 输入参数由 testing 提供, 无输出值.
 func TestOSDepsRunCommandStreamsOutput(t *testing.T) {
 	var out bytes.Buffer
-	got, err := OSDeps{}.RunCommand(context.Background(), "", nil, &out, "sh", "-c", "printf stdout; printf stderr >&2")
+	got, err := OSDeps{}.RunCommand(context.Background(), "", []string{"GO_WANT_HELPER_PROCESS=1"}, &out, os.Args[0], "-test.run=TestHelperProcess", "--", "stream")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got, "stdout") || !strings.Contains(got, "stderr") || got != out.String() {
 		t.Fatalf("bad output: returned %q streamed %q", got, out.String())
 	}
+}
+
+// TestOSDepsRunCommandUsesEnvOverrides 验证真实命令执行支持临时环境变量覆盖, 输入参数由 testing 提供, 无输出值.
+func TestOSDepsRunCommandUsesEnvOverrides(t *testing.T) {
+	var out bytes.Buffer
+	got, err := OSDeps{}.RunCommand(context.Background(), "", []string{"GO_WANT_HELPER_PROCESS=1", "PKGCOL_ENV_TEST_VAR=from-override"}, &out, os.Args[0], "-test.run=TestHelperProcess", "--", "env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(got) != "from-override" || got != out.String() {
+		t.Fatalf("bad env output: returned %q streamed %q", got, out.String())
+	}
+}
+
+// TestHelperProcess 为命令执行测试提供子进程入口, 输入参数由 testing 提供, 无输出值.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	mode := ""
+	for i, arg := range os.Args {
+		if arg == "--" && i+1 < len(os.Args) {
+			mode = os.Args[i+1]
+			break
+		}
+	}
+	switch mode {
+	case "stream":
+		fmt.Fprint(os.Stdout, "stdout")
+		fmt.Fprint(os.Stderr, "stderr")
+	case "env":
+		fmt.Fprint(os.Stdout, os.Getenv("PKGCOL_ENV_TEST_VAR"))
+	default:
+		fmt.Fprintf(os.Stderr, "unknown helper mode: %s", mode)
+		os.Exit(2)
+	}
+	os.Exit(0)
 }
 
 func TestRunHelpPrintsUsage(t *testing.T) {
