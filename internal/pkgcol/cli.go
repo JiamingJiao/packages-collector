@@ -64,6 +64,7 @@ func runCollect(args []string, deps Deps) error {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
 	fs.SetOutput(deps.Stdout())
 	output := fs.String("output", "deps.pkgcol.tar.gz", "output archive path")
+	baselineManifest := fs.String("baseline-manifest", "", "baseline manifest.json path")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -79,7 +80,12 @@ func runCollect(args []string, deps Deps) error {
 	if len(pos) > 2 {
 		return errors.New("too many collect arguments")
 	}
-	return Collect(context.Background(), CollectOptions{Manager: manager, File: file, Output: *output}, deps)
+	return Collect(context.Background(), CollectOptions{
+		Manager:          manager,
+		File:             file,
+		Output:           *output,
+		BaselineManifest: *baselineManifest,
+	}, deps)
 }
 
 // runUpload 解析 upload 参数并执行归档上传, args 是 upload 后面的命令行参数.

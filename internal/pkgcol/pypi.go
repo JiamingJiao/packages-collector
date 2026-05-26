@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-func collectPyPI(ctx context.Context, file string, staging string, deps Deps) (collectResult, error) {
+func collectPyPI(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
 	if file == "" {
 		file = "requirements.txt"
 	}
@@ -32,6 +32,12 @@ func collectPyPI(ctx context.Context, file string, staging string, deps Deps) (c
 		base := filepath.Base(src)
 		name, version := parsePythonFilename(base)
 		archiveName := "pypi/" + base
+		if baseline.filenames[filenameKey("pypi", archiveName)] {
+			if err := infof(deps, "跳过基线已有包: pypi %s %s", name, version); err != nil {
+				return collectResult{}, err
+			}
+			continue
+		}
 		if err := infof(deps, "纳入归档: pypi %s %s %s", name, version, archiveName); err != nil {
 			return collectResult{}, err
 		}
@@ -71,5 +77,5 @@ func parsePythonFilename(filename string) (string, string) {
 	if len(parts) < 2 {
 		return base, ""
 	}
-	return strings.ReplaceAll(parts[0], "_", "-"), parts[1]
+	return normalizePackageName("pypi", strings.ReplaceAll(parts[0], "_", "-")), parts[1]
 }

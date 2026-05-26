@@ -24,32 +24,16 @@ type npmDep struct {
 	Dependencies map[string]npmDep `json:"dependencies"`
 }
 
-func collectNPM(ctx context.Context, file string, staging string, deps Deps) (collectResult, error) {
-	lockfile := file
-	if lockfile == "" {
-		if _, err := os.Stat("package-lock.json"); err == nil {
-			lockfile = "package-lock.json"
-		} else {
-			lockfile = "package.json"
-		}
-	}
-	abs, err := filepath.Abs(lockfile)
+func collectNPM(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
+	abs, err := prepareNPMLock(ctx, file, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
-	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+	items, err := parseNPMLock(abs)
+	if err != nil {
 		return collectResult{}, err
 	}
-	if filepath.Base(abs) == "package.json" {
-		if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "npm", "install", "--package-lock-only", "--ignore-scripts"); err != nil {
-			return collectResult{}, err
-		}
-		abs = filepath.Join(filepath.Dir(abs), "package-lock.json")
-		if err := infof(deps, "读取配置文件: %s", abs); err != nil {
-			return collectResult{}, err
-		}
-	}
-	items, err := parseNPMLock(abs)
+	items, err = filterNamedVersions("npm", items, baseline, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -72,6 +56,35 @@ func collectNPM(ctx context.Context, file string, staging string, deps Deps) (co
 		packages = append(packages, Package{Manager: "npm", Name: it.Name, Version: it.Version, Filename: name, Metadata: map[string]string{}})
 	}
 	return collectResult{Packages: packages, Files: files}, nil
+}
+
+// prepareNPMLock 准备 npm lockfile, 输入参数为上下文, 配置文件路径和依赖, 输出 lockfile 绝对路径.
+func prepareNPMLock(ctx context.Context, file string, deps Deps) (string, error) {
+	lockfile := file
+	if lockfile == "" {
+		if _, err := os.Stat("package-lock.json"); err == nil {
+			lockfile = "package-lock.json"
+		} else {
+			lockfile = "package.json"
+		}
+	}
+	abs, err := filepath.Abs(lockfile)
+	if err != nil {
+		return "", err
+	}
+	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		return "", err
+	}
+	if filepath.Base(abs) == "package.json" {
+		if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "npm", "install", "--package-lock-only", "--ignore-scripts"); err != nil {
+			return "", err
+		}
+		abs = filepath.Join(filepath.Dir(abs), "package-lock.json")
+		if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+			return "", err
+		}
+	}
+	return abs, nil
 }
 
 type namedVersion struct{ Name, Version string }

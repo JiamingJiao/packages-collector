@@ -17,6 +17,7 @@
 - [ ] 后续新增配置项也必须先告警再修改用户级配置.
 - [ ] 上传前校验 `manifest.json` 中每个包的必要字段.
 - [ ] 为包文件增加可选 `sha256` 记录和校验.
+- [x] `collect` 支持通过 `--baseline-manifest` 提供基线, 只收集基线 manifest 中不存在的包.
 - [ ] 在认证或权限失败时提示 token 需要 Gitea `write:package` 权限.
 - [ ] 统一分类常见上传错误, 包括 `400`, `401`, `403`, `404`, `409`.
 - [x] `collect` 输出读取的包管理配置文件, 包括 `package-lock.json`, `package.json`, `requirements.txt`, `go.mod` 和 Conda explicit 清单.
@@ -34,6 +35,7 @@
 - [x] `collect` 负责调用包管理器能力收集真实包文件并写入归档.
 - [x] `upload` 负责读取归档和 `manifest.json`, 不依赖联网机器上的项目目录.
 - [ ] 保持 `upload` 不重新解析项目依赖文件.
+- [x] 增量收集的基线由用户显式提供, 工具不在本地保存历史状态.
 
 ## 公用方案
 

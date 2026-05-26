@@ -108,6 +108,49 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 	assertStdoutContains(t, deps, "写入归档: "+out)
 }
 
+func TestCollectNPMBaselineManifestSkipsExistingPackage(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0","right-pad":"1.0.0"}},"node_modules/left-pad":{"version":"1.3.0"},"node_modules/right-pad":{"version":"1.0.0"}}}`
+	if err := os.WriteFile("package-lock.json", []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	baseline := filepath.Join(dir, "manifest.json")
+	data, err := json.Marshal(Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{{Manager: "npm", Name: "left-pad", Version: "1.3.0", Filename: "npm/left-pad-1.3.0.tgz"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baseline, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "npm" || call.Args[0] != "pack" {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		if call.Args[1] == "left-pad@1.3.0" {
+			t.Fatal("baseline package should not be packed")
+		}
+		filename := "right-pad-1.0.0.tgz"
+		return filename, os.WriteFile(filepath.Join(call.Dir, filename), []byte("tgz"), 0644)
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "npm", Output: out, BaselineManifest: baseline}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	if len(manifest.Packages) != 1 || manifest.Packages[0].Name != "right-pad" {
+		t.Fatalf("bad packages: %#v", manifest.Packages)
+	}
+	assertHasFile(t, files, "npm/right-pad-1.0.0.tgz")
+	assertStdoutContains(t, deps, "读取基线 manifest: "+baseline)
+	assertStdoutContains(t, deps, "基线包数量: 1")
+	assertStdoutContains(t, deps, "跳过基线已有包: npm left-pad 1.3.0")
+}
+
 func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
 	dir := t.TempDir()
 	req := filepath.Join(dir, "requirements.txt")
@@ -135,6 +178,45 @@ func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
 	assertStdoutContains(t, deps, "执行命令: python -m pip download --dest")
 	assertStdoutContains(t, deps, "纳入归档: pypi requests 2.31.0 pypi/requests-2.31.0-py3-none-any.whl")
 	assertStdoutContains(t, deps, "写入归档: "+out)
+}
+
+func TestCollectPyPIBaselineManifestSkipsExistingFilename(t *testing.T) {
+	dir := t.TempDir()
+	req := filepath.Join(dir, "requirements.txt")
+	if err := os.WriteFile(req, []byte("requests==2.31.0\nurllib3==2.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	baseline := filepath.Join(dir, "manifest.json")
+	data, err := json.Marshal(Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{{Manager: "pypi", Name: "requests", Version: "2.31.0", Filename: "pypi/requests-2.31.0-py3-none-any.whl"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(baseline, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "python" || call.Args[5] != "-r" || call.Args[6] != req {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		if err := os.WriteFile(filepath.Join(call.Args[4], "requests-2.31.0-py3-none-any.whl"), []byte("wheel"), 0644); err != nil {
+			return "", err
+		}
+		return "", os.WriteFile(filepath.Join(call.Args[4], "urllib3-2.0.0-py3-none-any.whl"), []byte("wheel"), 0644)
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "pypi", File: req, Output: out, BaselineManifest: baseline}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	assertHasFile(t, files, "pypi/urllib3-2.0.0-py3-none-any.whl")
+	if _, ok := files["pypi/requests-2.31.0-py3-none-any.whl"]; ok {
+		t.Fatal("baseline filename should not be archived")
+	}
+	if len(manifest.Packages) != 1 || manifest.Packages[0].Name != "urllib3" {
+		t.Fatalf("bad packages: %#v", manifest.Packages)
+	}
+	assertStdoutContains(t, deps, "读取基线 manifest: "+baseline)
+	assertStdoutContains(t, deps, "跳过基线已有包: pypi requests 2.31.0")
 }
 
 func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
@@ -355,6 +437,7 @@ func TestRunSubcommandHelpReturnsSuccess(t *testing.T) {
 	assertStdoutContains(t, deps, "Usage of collect:")
 	assertStdoutContains(t, deps, "-output")
 	assertStdoutContains(t, deps, "output archive path")
+	assertStdoutContains(t, deps, "-baseline-manifest")
 }
 
 func TestValidateArchiveNameRejectsParentSegment(t *testing.T) {

@@ -9,9 +9,10 @@ import (
 )
 
 type CollectOptions struct {
-	Manager string
-	File    string
-	Output  string
+	Manager          string
+	File             string
+	Output           string
+	BaselineManifest string
 }
 
 type collectResult struct {
@@ -31,6 +32,10 @@ func Collect(ctx context.Context, opts CollectOptions, deps Deps) error {
 	if err := infof(deps, "包管理器: %s", manager); err != nil {
 		return err
 	}
+	baseline, err := loadBaselineSet(manager, opts, deps)
+	if err != nil {
+		return err
+	}
 	staging, err := os.MkdirTemp("", "pkgcol-collect-")
 	if err != nil {
 		return err
@@ -39,13 +44,13 @@ func Collect(ctx context.Context, opts CollectOptions, deps Deps) error {
 	var result collectResult
 	switch manager {
 	case "npm":
-		result, err = collectNPM(ctx, opts.File, staging, deps)
+		result, err = collectNPM(ctx, opts.File, staging, baseline, deps)
 	case "pypi":
-		result, err = collectPyPI(ctx, opts.File, staging, deps)
+		result, err = collectPyPI(ctx, opts.File, staging, baseline, deps)
 	case "go":
-		result, err = collectGo(ctx, opts.File, staging, deps)
+		result, err = collectGo(ctx, opts.File, staging, baseline, deps)
 	case "conda":
-		result, err = collectConda(ctx, opts.File, staging, deps)
+		result, err = collectConda(ctx, opts.File, staging, baseline, deps)
 	default:
 		return fmt.Errorf("未知包管理器: %s", manager)
 	}

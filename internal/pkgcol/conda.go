@@ -28,7 +28,7 @@ type condaPackage struct {
 }
 
 // collectConda 从 Conda explicit 清单收集真实包文件, 输入参数为上下文, 清单路径, 临时目录和依赖, 输出收集结果和错误.
-func collectConda(ctx context.Context, file string, staging string, deps Deps) (collectResult, error) {
+func collectConda(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
 	explicit, err := loadCondaExplicit(ctx, file, deps)
 	if err != nil {
 		return collectResult{}, err
@@ -36,6 +36,22 @@ func collectConda(ctx context.Context, file string, staging string, deps Deps) (
 	packages, err := parseCondaExplicit(explicit)
 	if err != nil {
 		return collectResult{}, err
+	}
+	if len(baseline.coordinates) > 0 {
+		filtered := make([]condaPackage, 0, len(packages))
+		for _, pkg := range packages {
+			if baseline.coordinates[condaPackageKey(pkg)] {
+				if err := infof(deps, "跳过基线已有包: conda %s %s", pkg.Name, pkg.Version); err != nil {
+					return collectResult{}, err
+				}
+				continue
+			}
+			filtered = append(filtered, pkg)
+		}
+		packages = filtered
+	}
+	if len(packages) == 0 {
+		return collectResult{Packages: []Package{}, Files: map[string]string{}}, nil
 	}
 	info, err := loadCondaInfo(ctx, deps)
 	if err != nil {
