@@ -26,6 +26,7 @@
 - [x] `collect` 输出识别到的包管理器和写入的归档路径.
 - [x] `upload` 输出读取的归档路径和 `manifest.json` 中的包数量.
 - [x] `collect` 和 `upload` 输出当前纳入归档或上传的包.
+- [x] `collect` 支持全局 verbosity 选项, 用于输出更详细的文件处理进度.
 - [x] `pkgcol --help` 输出英文顶层用法, 命令作用和每个命令示例, 子命令 `--help` 输出英文参数说明.
 - [x] README 提供从仓库根目录编译 CLI 的指引.
 - [x] Windows 特有脚本 `.cmd`, `.bat`, `.ps1` 使用 CRLF 换行, 其他文本默认使用 LF.
@@ -57,6 +58,7 @@
 - [x] `pkgcol assets install package-lock.json` 查询 `assets.json` 返回 `404` 时视为该 npm 包版本缺少 asset 索引并报错.
 - [x] `pkgcol npm install` 接管离线 npm 安装, 执行 `npm ci --ignore-scripts` 后自动执行 npm assets 安装.
 - [ ] 最终版 `collect` 检查隔离项目目录中 `node_modules` 和 npm cache 之外的安装差异, 列出候选路径让用户选择是否纳入 npm assets.
+- [x] `collect npm` 默认输出 npm assets 捕获的阶段级进度, `-v` 输出正在扫描, 比较或写入的文件.
 
 ## PyPI 方案
 
@@ -64,12 +66,14 @@
 - [x] `upload` 支持 PyPI 包上传到 Gitea Package Registry.
 - [x] `collect` 未指定文件时执行 `python -m pip freeze` 生成临时 pinned requirements, 再调用 `pip download` 收集当前环境中的直接和间接依赖.
 - [x] PyPI 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [ ] `collect pypi` 默认输出下载和归档阶段进度, `-v` 输出正在纳入归档的包文件.
 
 ## Go 方案
 
 - [x] `collect` 支持 Go 真实包文件收集.
 - [x] `upload` 支持 Go 包上传到 Gitea Package Registry.
 - [x] Go 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [ ] `collect go` 默认输出模块下载和归档阶段进度, `-v` 输出正在复制的 module zip 文件.
 
 ## Conda 方案
 
@@ -78,6 +82,7 @@
 - [x] `collect` 在 cache 中找不到包文件时, 调用 Conda 下载后再收集.
 - [x] `collect` 在 `manifest.json` 中记录包文件名, 包名, 版本, build, 平台和 channel.
 - [x] `upload` 支持 Conda 包上传到 Gitea Package Registry.
+- [ ] `collect conda` 默认输出 cache 检查, 缺失包下载和归档阶段进度, `-v` 输出正在检查或纳入归档的包文件.
 - [ ] 支持从 `environment.yml` 求解并收集.
 - [ ] 使用用户级正常安装的 Conda 或 Miniforge, 不在本项目目录安装 Conda 环境.
 - [ ] 第一版一次只处理一个平台.

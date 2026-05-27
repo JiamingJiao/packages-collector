@@ -27,7 +27,7 @@ type npmDep struct {
 	Dependencies map[string]npmDep `json:"dependencies"`
 }
 
-func collectNPM(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
+func collectNPM(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps, verbose bool) (collectResult, error) {
 	abs, err := prepareNPMLock(ctx, file, staging, deps)
 	if err != nil {
 		return collectResult{}, err
@@ -40,7 +40,7 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 	if err != nil {
 		return collectResult{}, err
 	}
-	assetIndexes, assetFiles, err := collectNPMAssets(ctx, abs, staging, items, deps)
+	assetIndexes, assetFiles, err := collectNPMAssets(ctx, abs, staging, items, deps, verbose)
 	if err != nil {
 		return collectResult{}, err
 	}

@@ -13,6 +13,7 @@ type CollectOptions struct {
 	File             string
 	Output           string
 	BaselineManifest string
+	Verbose          bool
 }
 
 type collectResult struct {
@@ -44,7 +45,7 @@ func Collect(ctx context.Context, opts CollectOptions, deps Deps) error {
 	var result collectResult
 	switch manager {
 	case "npm":
-		result, err = collectNPM(ctx, opts.File, staging, baseline, deps)
+		result, err = collectNPM(ctx, opts.File, staging, baseline, deps, opts.Verbose)
 	case "pypi":
 		result, err = collectPyPI(ctx, opts.File, staging, baseline, deps)
 	case "go":

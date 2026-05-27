@@ -26,12 +26,21 @@ type npmPackagePath struct {
 	PackageRel string
 }
 
+type npmAssetProgress struct {
+	deps    Deps
+	verbose bool
+}
+
 // collectNPMAssets 通过隔离 npm ci 捕获 npm 额外资产, 输入参数为上下文, lockfile, 暂存目录, 包列表和依赖, 输出索引文件和实体文件.
-func collectNPMAssets(ctx context.Context, lockfile string, staging string, items []namedVersion, deps Deps) (map[string]string, map[string]string, error) {
+func collectNPMAssets(ctx context.Context, lockfile string, staging string, items []namedVersion, deps Deps, verbose bool) (map[string]string, map[string]string, error) {
 	indexFiles := map[string]string{}
 	files := map[string]string{}
 	if len(items) == 0 {
 		return indexFiles, files, nil
+	}
+	progress := npmAssetProgress{deps: deps, verbose: verbose}
+	if err := progress.stage("准备隔离安装目录"); err != nil {
+		return nil, nil, err
 	}
 	ignoreDir, err := os.MkdirTemp("", "pkgcol-npm-ignore-")
 	if err != nil {
@@ -51,25 +60,37 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 	if err := prepareNPMInstallProject(lockfile, realDir); err != nil {
 		return nil, nil, err
 	}
+	if err := progress.stage("执行基准安装"); err != nil {
+		return nil, nil, err
+	}
 	if _, err := runCommand(ctx, deps, ignoreDir, []string{"NPM_CONFIG_CACHE=" + ignoreCache}, "npm", "ci", "--ignore-scripts", "--prefer-offline"); err != nil {
+		return nil, nil, err
+	}
+	if err := progress.stage("执行真实安装"); err != nil {
 		return nil, nil, err
 	}
 	if _, err := runCommand(ctx, deps, realDir, []string{"NPM_CONFIG_CACHE=" + realCache}, "npm", "ci", "--foreground-scripts", "--prefer-offline"); err != nil {
 		return nil, nil, err
 	}
-	ignoreNodeModules, err := snapshotDir(filepath.Join(ignoreDir, "node_modules"))
+	if err := progress.stage("扫描 node_modules"); err != nil {
+		return nil, nil, err
+	}
+	ignoreNodeModules, err := snapshotDir(filepath.Join(ignoreDir, "node_modules"), progress)
 	if err != nil {
 		return nil, nil, err
 	}
-	realNodeModules, err := snapshotDir(filepath.Join(realDir, "node_modules"))
+	realNodeModules, err := snapshotDir(filepath.Join(realDir, "node_modules"), progress)
 	if err != nil {
 		return nil, nil, err
 	}
-	ignoreCacheFiles, err := snapshotDir(ignoreCache)
+	if err := progress.stage("扫描 npm cache"); err != nil {
+		return nil, nil, err
+	}
+	ignoreCacheFiles, err := snapshotDir(ignoreCache, progress)
 	if err != nil {
 		return nil, nil, err
 	}
-	realCacheFiles, err := snapshotDir(realCache)
+	realCacheFiles, err := snapshotDir(realCache, progress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,7 +100,14 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 	}
 	indexes := emptyNPMAssetIndexes(items)
 	packagePaths := npmPackagePaths(lock)
-	for _, rel := range changedSnapshotPaths(ignoreNodeModules, realNodeModules) {
+	if err := progress.stage("比较 node_modules"); err != nil {
+		return nil, nil, err
+	}
+	changedNodeModules, err := changedSnapshotPaths(ignoreNodeModules, realNodeModules, progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rel := range changedNodeModules {
 		pkg, assetPath, ok := matchNPMAssetPackage(rel, packagePaths)
 		if !ok {
 			continue
@@ -89,20 +117,30 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 		if !ok {
 			continue
 		}
-		asset, err := addNPMAssetBlob(filepath.Join(realDir, "node_modules", filepath.FromSlash(rel)), "package-overlay", assetPath, staging, files)
+		asset, err := addNPMAssetBlob(filepath.Join(realDir, "node_modules", filepath.FromSlash(rel)), "package-overlay", assetPath, staging, files, progress)
 		if err != nil {
 			return nil, nil, err
 		}
 		index.Assets = append(index.Assets, asset)
 	}
-	for _, rel := range changedSnapshotPaths(ignoreCacheFiles, realCacheFiles) {
-		asset, err := addNPMAssetBlob(filepath.Join(realCache, filepath.FromSlash(rel)), "cache-overlay", rel, staging, files)
+	if err := progress.stage("比较 npm cache"); err != nil {
+		return nil, nil, err
+	}
+	changedCacheFiles, err := changedSnapshotPaths(ignoreCacheFiles, realCacheFiles, progress)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rel := range changedCacheFiles {
+		asset, err := addNPMAssetBlob(filepath.Join(realCache, filepath.FromSlash(rel)), "cache-overlay", rel, staging, files, progress)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, index := range indexes {
 			index.Assets = append(index.Assets, asset)
 		}
+	}
+	if err := progress.stage("写入 asset 索引"); err != nil {
+		return nil, nil, err
 	}
 	for key, index := range indexes {
 		sort.Slice(index.Assets, func(i, j int) bool {
@@ -117,6 +155,9 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := progress.detail("正在写入文件: %s", name); err != nil {
+			return nil, nil, err
+		}
 		if err := os.WriteFile(path, data, 0644); err != nil {
 			return nil, nil, err
 		}
@@ -124,6 +165,19 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 		files[name] = path
 	}
 	return indexFiles, files, nil
+}
+
+// stage 输出 npm assets 捕获阶段进度, 输入参数为阶段格式和参数, 输出写入错误.
+func (p npmAssetProgress) stage(format string, args ...any) error {
+	return infof(p.deps, "捕获 npm assets: "+format, args...)
+}
+
+// detail 在 verbose 模式输出 npm assets 文件级进度, 输入参数为格式和参数, 输出写入错误.
+func (p npmAssetProgress) detail(format string, args ...any) error {
+	if !p.verbose {
+		return nil
+	}
+	return infof(p.deps, format, args...)
 }
 
 // prepareNPMInstallProject 准备隔离 npm ci 项目, 输入参数为 lockfile 和目标目录, 无输出值.
@@ -214,7 +268,7 @@ func matchNPMAssetPackage(rel string, paths []npmPackagePath) (npmPackagePath, s
 }
 
 // snapshotDir 计算目录内普通文件快照, 输入参数为目录, 输出相对路径到文件快照的映射.
-func snapshotDir(root string) (map[string]npmAssetSnapshot, error) {
+func snapshotDir(root string, progress npmAssetProgress) (map[string]npmAssetSnapshot, error) {
 	out := map[string]npmAssetSnapshot{}
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return out, nil
@@ -233,15 +287,18 @@ func snapshotDir(root string) (map[string]npmAssetSnapshot, error) {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		hash, err := fileSHA256(path)
-		if err != nil {
-			return err
-		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if err := progress.detail("正在扫描文件: %s", rel); err != nil {
+			return err
+		}
+		hash, err := fileSHA256(path)
+		if err != nil {
+			return err
+		}
 		out[rel] = npmAssetSnapshot{Path: rel, SHA256: hash, Size: info.Size()}
 		return nil
 	})
@@ -249,19 +306,22 @@ func snapshotDir(root string) (map[string]npmAssetSnapshot, error) {
 }
 
 // changedSnapshotPaths 返回新增或内容变化的路径, 输入参数为基线和目标快照, 输出排序后的相对路径.
-func changedSnapshotPaths(base map[string]npmAssetSnapshot, target map[string]npmAssetSnapshot) []string {
+func changedSnapshotPaths(base map[string]npmAssetSnapshot, target map[string]npmAssetSnapshot, progress npmAssetProgress) ([]string, error) {
 	var paths []string
 	for rel, item := range target {
+		if err := progress.detail("正在比较文件: %s", rel); err != nil {
+			return nil, err
+		}
 		if old, ok := base[rel]; !ok || old.SHA256 != item.SHA256 {
 			paths = append(paths, rel)
 		}
 	}
 	sort.Strings(paths)
-	return paths
+	return paths, nil
 }
 
 // addNPMAssetBlob 将资产实体加入归档文件表, 输入参数为源文件, 类型, 路径, 暂存目录和文件表, 输出资产记录.
-func addNPMAssetBlob(src string, kind string, assetPath string, staging string, files map[string]string) (NPMAsset, error) {
+func addNPMAssetBlob(src string, kind string, assetPath string, staging string, files map[string]string, progress npmAssetProgress) (NPMAsset, error) {
 	hash, err := fileSHA256(src)
 	if err != nil {
 		return NPMAsset{}, err
@@ -273,6 +333,9 @@ func addNPMAssetBlob(src string, kind string, assetPath string, staging string, 
 	name := filepath.ToSlash(filepath.Join("npm-assets", "blobs", "sha256", hash))
 	dst := filepath.Join(staging, filepath.FromSlash(name))
 	if _, ok := files[name]; !ok {
+		if err := progress.detail("正在写入文件: %s", name); err != nil {
+			return NPMAsset{}, err
+		}
 		if err := copyFile(dst, src); err != nil {
 			return NPMAsset{}, err
 		}

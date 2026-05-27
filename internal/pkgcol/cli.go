@@ -71,10 +71,12 @@ func ignoreHelp(err error) error {
 
 // runCollect 解析 collect 参数并执行依赖收集, args 是 collect 后面的命令行参数.
 func runCollect(args []string, deps Deps) error {
+	args, verbose := collectArgsAndVerbose(args)
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
 	fs.SetOutput(deps.Stdout())
 	output := fs.String("output", "deps.pkgcol.tar.gz", "output archive path")
 	baselineManifest := fs.String("baseline-manifest", "", "baseline manifest.json path")
+	verboseFlag := fs.Bool("v", false, "show detailed file progress")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -95,7 +97,22 @@ func runCollect(args []string, deps Deps) error {
 		File:             file,
 		Output:           *output,
 		BaselineManifest: *baselineManifest,
+		Verbose:          verbose || *verboseFlag,
 	}, deps)
+}
+
+// collectArgsAndVerbose 抽取 collect 的 -v 参数, 输入参数为原始参数, 输出清理后的参数和详细输出开关.
+func collectArgsAndVerbose(args []string) ([]string, bool) {
+	cleaned := make([]string, 0, len(args))
+	verbose := false
+	for _, arg := range args {
+		if arg == "-v" {
+			verbose = true
+			continue
+		}
+		cleaned = append(cleaned, arg)
+	}
+	return cleaned, verbose
 }
 
 // runUpload 解析 upload 参数并执行归档上传, args 是 upload 后面的命令行参数.

@@ -166,12 +166,48 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 	}
 	assertStdoutContains(t, deps, "包管理器: npm")
 	assertStdoutContains(t, deps, "读取包管理清单: "+filepath.Join(dir, "package-lock.json"))
+	assertStdoutContains(t, deps, "捕获 npm assets: 准备隔离安装目录")
+	assertStdoutContains(t, deps, "捕获 npm assets: 扫描 node_modules")
+	assertStdoutContains(t, deps, "捕获 npm assets: 比较 npm cache")
+	assertStdoutContains(t, deps, "捕获 npm assets: 写入 asset 索引")
+	assertStdoutNotContains(t, deps, "正在扫描文件:")
 	assertStdoutContains(t, deps, "执行命令: npm ci --ignore-scripts")
 	assertStdoutContains(t, deps, "执行命令: npm ci --foreground-scripts")
 	assertStdoutContains(t, deps, "执行命令: npm pack left-pad@1.3.0")
 	assertStdoutContains(t, deps, "left-pad-1.3.0.tgz")
 	assertStdoutContains(t, deps, "纳入归档: npm left-pad 1.3.0 npm/left-pad-1.3.0.tgz")
 	assertStdoutContains(t, deps, "写入归档: "+out)
+}
+
+func TestRunCollectNPMVerboseShowsAssetFileProgress(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
+	if err := os.WriteFile("package-lock.json", []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name == "npm" && call.Args[0] == "ci" {
+			return "", writeTestNPMInstall(call)
+		}
+		if call.Name != "npm" || !reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0", "--prefer-offline"}) {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		filename := "left-pad-1.3.0.tgz"
+		return filename, os.WriteFile(filepath.Join(call.Dir, filename), []byte("tgz"), 0644)
+	}}
+	if err := Run([]string{"collect", "npm", "-v"}, deps); err != nil {
+		t.Fatal(err)
+	}
+	assertStdoutContains(t, deps, "捕获 npm assets: 扫描 node_modules")
+	assertStdoutContains(t, deps, "正在扫描文件: left-pad/index.js")
+	assertStdoutContains(t, deps, "正在比较文件: left-pad/vendor/tool.bin")
+	assertStdoutContains(t, deps, "正在写入文件: npm-assets/blobs/sha256/")
+	assertStdoutContains(t, deps, "正在写入文件: npm-assets/indexes/left-pad_40_1.3.0.json")
 }
 
 func TestCollectNPMExplicitPackageJSONGeneratesLockfileInIsolatedDir(t *testing.T) {
@@ -891,6 +927,13 @@ func assertStdoutContains(t *testing.T, deps *fakeDeps, want string) {
 	t.Helper()
 	if !strings.Contains(deps.stdout.String(), want) {
 		t.Fatalf("stdout missing %q, got:\n%s", want, deps.stdout.String())
+	}
+}
+
+func assertStdoutNotContains(t *testing.T, deps *fakeDeps, want string) {
+	t.Helper()
+	if strings.Contains(deps.stdout.String(), want) {
+		t.Fatalf("stdout contains %q, got:\n%s", want, deps.stdout.String())
 	}
 }
 
