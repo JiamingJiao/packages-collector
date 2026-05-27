@@ -16,7 +16,10 @@ type npmLock struct {
 }
 
 type npmPackage struct {
-	Version string `json:"version"`
+	Version              string            `json:"version"`
+	Dependencies         map[string]string `json:"dependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
 }
 
 type npmDep struct {
@@ -37,7 +40,14 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 	if err != nil {
 		return collectResult{}, err
 	}
+	assetIndexes, assetFiles, err := collectNPMAssets(ctx, abs, staging, items, deps)
+	if err != nil {
+		return collectResult{}, err
+	}
 	files := map[string]string{}
+	for name, path := range assetFiles {
+		files[name] = path
+	}
 	packages := make([]Package, 0, len(items))
 	for _, it := range items {
 		before, _ := filepath.Glob(filepath.Join(staging, "*.tgz"))
@@ -53,7 +63,7 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 			return collectResult{}, err
 		}
 		files[name] = tgz
-		packages = append(packages, Package{Manager: "npm", Name: it.Name, Version: it.Version, Filename: name, Metadata: map[string]string{}})
+		packages = append(packages, Package{Manager: "npm", Name: it.Name, Version: it.Version, Filename: name, AssetsFilename: assetIndexes[npmCoordinateKey(it.Name, it.Version)], Metadata: map[string]string{}})
 	}
 	return collectResult{Packages: packages, Files: files}, nil
 }

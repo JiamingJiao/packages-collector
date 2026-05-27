@@ -3,6 +3,9 @@ package pkgcol
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +35,7 @@ func Upload(ctx context.Context, archive string, cfg Config, deps Deps) error {
 	if err := infof(deps, "读取 manifest.json: %d 个包", len(manifest.Packages)); err != nil {
 		return err
 	}
+	uploadedAssets := map[string]bool{}
 	for _, pkg := range manifest.Packages {
 		if err := validateArchiveName(pkg.Filename); err != nil {
 			return err
@@ -46,6 +50,9 @@ func Upload(ctx context.Context, archive string, cfg Config, deps Deps) error {
 		switch pkg.Manager {
 		case "npm":
 			err = uploadNPM(ctx, path, cfg, deps)
+			if err == nil && pkg.AssetsFilename != "" {
+				err = uploadNPMAssets(ctx, pkg, staging, cfg, deps, uploadedAssets)
+			}
 		case "pypi":
 			err = uploadPyPI(ctx, path, cfg, deps)
 		case "go":
@@ -97,6 +104,75 @@ func uploadNPM(ctx context.Context, file string, cfg Config, deps Deps) error {
 		return nil
 	}
 	return err
+}
+
+// uploadNPMAssets 上传 npm 包资产实体和索引, 输入参数为上下文, 包记录, 解包目录, 配置, 依赖和已上传实体集合, 无输出值.
+func uploadNPMAssets(ctx context.Context, pkg Package, staging string, cfg Config, deps Deps, uploaded map[string]bool) error {
+	if err := validateArchiveName(pkg.AssetsFilename); err != nil {
+		return err
+	}
+	indexPath := filepath.Join(staging, filepath.FromSlash(pkg.AssetsFilename))
+	data, err := os.ReadFile(indexPath)
+	if err != nil {
+		return fmt.Errorf("manifest 文件不存在: %s", pkg.AssetsFilename)
+	}
+	var index NPMAssetIndex
+	if err := json.Unmarshal(data, &index); err != nil {
+		return err
+	}
+	for _, asset := range index.Assets {
+		if err := validateArchiveName(asset.Filename); err != nil {
+			return err
+		}
+		assetPath := filepath.Join(staging, filepath.FromSlash(asset.Filename))
+		if err := validateNPMAssetFile(assetPath, asset); err != nil {
+			return err
+		}
+		if !uploaded[asset.SHA256] {
+			if err := uploadHTTP(ctx, assetPath, genericPackageURL(cfg, "npm-asset-blob-sha256", asset.SHA256, "blob"), cfg, deps); err != nil {
+				return err
+			}
+			uploaded[asset.SHA256] = true
+		}
+	}
+	return uploadHTTP(ctx, indexPath, genericPackageURL(cfg, npmAssetIndexPackageName(pkg.Name), npmAssetIndexVersion(index), "assets.json"), cfg, deps)
+}
+
+// validateNPMAssetFile 校验 npm 资产实体文件, 输入参数为文件路径和资产记录, 无输出值.
+func validateNPMAssetFile(path string, asset NPMAsset) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("manifest 文件不存在: %s", asset.Filename)
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != asset.SHA256 {
+		return fmt.Errorf("npm asset sha256 不匹配: %s", asset.Filename)
+	}
+	if n != asset.Size {
+		return fmt.Errorf("npm asset size 不匹配: %s", asset.Filename)
+	}
+	return nil
+}
+
+// genericPackageURL 构造 Gitea Generic Package Registry URL, 输入参数为配置, 包名, 版本和文件名, 输出上传 URL.
+func genericPackageURL(cfg Config, packageName string, packageVersion string, fileName string) string {
+	return registryURL(cfg, "generic") + "/" + url.PathEscape(packageName) + "/" + url.PathEscape(packageVersion) + "/" + url.PathEscape(fileName)
+}
+
+// npmAssetIndexPackageName 返回 npm 资产索引 generic 包名, 输入参数为 npm 包名, 输出 generic 包名.
+func npmAssetIndexPackageName(name string) string {
+	return "npm-asset-index-" + npmSafeFilePart(name)
+}
+
+// npmAssetIndexVersion 返回 npm 资产索引版本, 输入参数为资产索引, 输出带平台架构的版本.
+func npmAssetIndexVersion(index NPMAssetIndex) string {
+	return index.Version + "+" + index.OS + "." + index.Arch
 }
 
 func npmRC(cfg Config) string {

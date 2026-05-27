@@ -36,6 +36,7 @@
 - [x] `upload` 负责读取归档和 `manifest.json`, 不依赖联网机器上的项目目录.
 - [ ] 保持 `upload` 不重新解析项目依赖文件.
 - [x] 增量收集的基线由用户显式提供, 工具不在本地保存历史状态.
+- [x] npm assets 通过 Gitea Generic Package Registry 保存可查询的包级索引和去重后的实体文件.
 
 ## 公用方案
 
@@ -46,6 +47,14 @@
 - [x] `collect` 支持 npm 真实包文件收集.
 - [x] `upload` 支持 npm 包上传到 Gitea Package Registry.
 - [ ] npm 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+
+- [x] `collect` 支持通过隔离的真实 `npm ci` 捕获 npm tarball 之外产生的 `package-overlay` 和 `cache-overlay` assets.
+- [x] npm assets 按 `sha256` 内容寻址去重.
+- [x] `upload` 为每个 npm 包版本上传 `assets.json`, 没有额外 assets 时上传空索引.
+- [x] `pkgcol assets install package-lock.json` 按 lockfile 查询 `assets.json`, 下载并还原当前平台和架构需要的 npm assets.
+- [x] `pkgcol assets install package-lock.json` 查询 `assets.json` 返回 `404` 时视为该 npm 包版本缺少 asset 索引并报错.
+- [x] `pkgcol npm install` 接管离线 npm 安装, 执行 `npm ci --ignore-scripts` 后自动执行 npm assets 安装.
+- [ ] 最终版 `collect` 检查隔离项目目录中 `node_modules` 和 npm cache 之外的安装差异, 列出候选路径让用户选择是否纳入 npm assets.
 
 ## PyPI 方案
 

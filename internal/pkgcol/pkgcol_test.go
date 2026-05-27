@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +35,52 @@ type commandCall struct {
 	Env  []string
 	Name string
 	Args []string
+}
+
+// writeTestNPMInstall 写入测试用 npm ci 安装结果, 输入参数为命令调用, 输出错误.
+func writeTestNPMInstall(call commandCall) error {
+	for _, rel := range []string{
+		filepath.Join("node_modules", "left-pad", "index.js"),
+		filepath.Join("node_modules", "right-pad", "index.js"),
+		filepath.Join("node_modules", "@scope", "pkg", "index.js"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(call.Dir, rel)), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(call.Dir, rel), []byte("base"), 0644); err != nil {
+			return err
+		}
+	}
+	if len(call.Args) > 1 && call.Args[1] == "--ignore-scripts" {
+		return nil
+	}
+	extra := filepath.Join(call.Dir, "node_modules", "left-pad", "vendor", "tool.bin")
+	if err := os.MkdirAll(filepath.Dir(extra), 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(extra, []byte("asset"), 0644); err != nil {
+		return err
+	}
+	cache := envValue(call.Env, "NPM_CONFIG_CACHE")
+	if cache == "" {
+		return nil
+	}
+	cacheFile := filepath.Join(cache, "_cacache", "postinstall.bin")
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0755); err != nil {
+		return err
+	}
+	return os.WriteFile(cacheFile, []byte("cache"), 0644)
+}
+
+// envValue 读取测试命令环境变量, 输入参数为环境变量列表和键, 输出变量值.
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for _, item := range env {
+		if strings.HasPrefix(item, prefix) {
+			return strings.TrimPrefix(item, prefix)
+		}
+	}
+	return ""
 }
 
 func (f *fakeDeps) RunCommand(ctx context.Context, dir string, env []string, output io.Writer, name string, args ...string) (string, error) {
@@ -77,6 +126,9 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name == "npm" && call.Args[0] == "ci" {
+			return "", writeTestNPMInstall(call)
+		}
 		if call.Name != "npm" || !reflect.DeepEqual(call.Args[:1], []string{"pack"}) {
 			t.Fatalf("unexpected command: %#v", call)
 		}
@@ -97,11 +149,25 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 	assertHasFile(t, files, "manifest.json")
 	assertHasFile(t, files, "npm/left-pad-1.3.0.tgz")
 	assertHasFile(t, files, "npm/scope-pkg-2.0.0.tgz")
+	if manifest.Packages[0].AssetsFilename == "" {
+		t.Fatalf("npm package missing assets index: %#v", manifest.Packages[0])
+	}
+	assertHasFile(t, files, manifest.Packages[0].AssetsFilename)
+	var assetIndex NPMAssetIndex
+	if err := json.Unmarshal(files[manifest.Packages[0].AssetsFilename], &assetIndex); err != nil {
+		t.Fatal(err)
+	}
+	if len(assetIndex.Assets) == 0 {
+		t.Fatalf("expected npm assets, got %#v", assetIndex)
+	}
+	assertHasFile(t, files, assetIndex.Assets[0].Filename)
 	if manifest.CreatedBy != "pkgcol" || manifest.Schema != 1 {
 		t.Fatalf("bad manifest: %#v", manifest)
 	}
 	assertStdoutContains(t, deps, "包管理器: npm")
 	assertStdoutContains(t, deps, "读取配置文件: "+filepath.Join(dir, "package-lock.json"))
+	assertStdoutContains(t, deps, "执行命令: npm ci --ignore-scripts")
+	assertStdoutContains(t, deps, "执行命令: npm ci --foreground-scripts")
 	assertStdoutContains(t, deps, "执行命令: npm pack left-pad@1.3.0")
 	assertStdoutContains(t, deps, "left-pad-1.3.0.tgz")
 	assertStdoutContains(t, deps, "纳入归档: npm left-pad 1.3.0 npm/left-pad-1.3.0.tgz")
@@ -128,6 +194,9 @@ func TestCollectNPMBaselineManifestSkipsExistingPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name == "npm" && call.Args[0] == "ci" {
+			return "", writeTestNPMInstall(call)
+		}
 		if call.Name != "npm" || call.Args[0] != "pack" {
 			t.Fatalf("unexpected command: %#v", call)
 		}
@@ -335,6 +404,187 @@ func TestUploadNPMAndPyPIUseManifestCommands(t *testing.T) {
 	assertStdoutContains(t, deps, "执行命令: twine upload")
 }
 
+func TestUploadNPMAssetsUsesGenericRegistry(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	blob := []byte("asset")
+	sum := sha256.Sum256(blob)
+	hash := hex.EncodeToString(sum[:])
+	index := NPMAssetIndex{Schema: 1, Manager: "npm", Name: "@scope/pkg", Version: "2.0.0", OS: "windows", Arch: "amd64", Assets: []NPMAsset{{
+		Kind:     "package-overlay",
+		Path:     "vendor/tool.bin",
+		SHA256:   hash,
+		Filename: "npm-assets/blobs/sha256/" + hash,
+		Size:     int64(len(blob)),
+	}}}
+	indexData, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{Schema: 1, CreatedBy: "pkgcol", CreatedAt: time.Now(), Packages: []Package{{
+		Manager:        "npm",
+		Name:           "@scope/pkg",
+		Version:        "2.0.0",
+		Filename:       "npm/scope-pkg-2.0.0.tgz",
+		AssetsFilename: "npm-assets/indexes/scope-pkg.json",
+	}}}
+	writeTestArchive(t, archive, manifest, map[string][]byte{
+		"npm/scope-pkg-2.0.0.tgz":           []byte("npm"),
+		"npm-assets/indexes/scope-pkg.json": indexData,
+		"npm-assets/blobs/sha256/" + hash:   blob,
+	})
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Fatalf("bad method: %s", r.Method)
+		}
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	cfg := Config{GiteaURL: server.URL, Owner: "shared", Username: "u", Token: "t"}
+	deps := &fakeDeps{}
+	if err := Upload(context.Background(), archive, cfg, deps); err != nil {
+		t.Fatal(err)
+	}
+	wantBlob := "/api/packages/shared/generic/npm-asset-blob-sha256/" + hash + "/blob"
+	wantIndex := "/api/packages/shared/generic/npm-asset-index-_40_scope_2f_pkg/2.0.0+windows.amd64/assets.json"
+	if !reflect.DeepEqual(paths, []string{wantBlob, wantIndex}) {
+		t.Fatalf("bad generic upload paths: %#v", paths)
+	}
+	assertStdoutContains(t, deps, "执行命令: npm publish")
+	assertStdoutContains(t, deps, "上传目标: "+server.URL+wantBlob)
+	assertStdoutContains(t, deps, "上传目标: "+server.URL+wantIndex)
+}
+
+func TestInstallNPMAssetsRestoresPackageAndCacheAssets(t *testing.T) {
+	dir := t.TempDir()
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
+	lockfile := filepath.Join(dir, "package-lock.json")
+	if err := os.WriteFile(lockfile, []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "node_modules", "left-pad"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(dir, "npm-cache")
+	packageBlob := []byte("package asset")
+	packageSum := sha256.Sum256(packageBlob)
+	packageHash := hex.EncodeToString(packageSum[:])
+	cacheBlob := []byte("cache asset")
+	cacheSum := sha256.Sum256(cacheBlob)
+	cacheHash := hex.EncodeToString(cacheSum[:])
+	index := NPMAssetIndex{Schema: 1, Manager: "npm", Name: "left-pad", Version: "1.3.0", OS: runtime.GOOS, Arch: runtime.GOARCH, Assets: []NPMAsset{
+		{Kind: "package-overlay", Path: "vendor/tool.bin", SHA256: packageHash, Size: int64(len(packageBlob))},
+		{Kind: "cache-overlay", Path: "_cacache/postinstall.bin", SHA256: cacheHash, Size: int64(len(cacheBlob))},
+	}}
+	indexData, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "u" || p != "t" {
+			t.Fatalf("bad auth")
+		}
+		switch r.URL.Path {
+		case "/api/packages/shared/generic/npm-asset-index-left-pad/1.3.0+" + runtime.GOOS + "." + runtime.GOARCH + "/assets.json":
+			w.Write(indexData)
+		case "/api/packages/shared/generic/npm-asset-blob-sha256/" + packageHash + "/blob":
+			w.Write(packageBlob)
+		case "/api/packages/shared/generic/npm-asset-blob-sha256/" + cacheHash + "/blob":
+			w.Write(cacheBlob)
+		default:
+			t.Fatalf("bad path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "npm" || !reflect.DeepEqual(call.Args, []string{"config", "get", "cache"}) {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		return cacheDir + "\n", nil
+	}}
+	cfg := Config{GiteaURL: server.URL, Owner: "shared", Username: "u", Token: "t"}
+	if err := InstallNPMAssets(context.Background(), lockfile, cfg, deps); err != nil {
+		t.Fatal(err)
+	}
+	gotPackage, err := os.ReadFile(filepath.Join(dir, "node_modules", "left-pad", "vendor", "tool.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotPackage, packageBlob) {
+		t.Fatalf("bad package asset: %q", gotPackage)
+	}
+	gotCache, err := os.ReadFile(filepath.Join(cacheDir, "_cacache", "postinstall.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotCache, cacheBlob) {
+		t.Fatalf("bad cache asset: %q", gotCache)
+	}
+	assertStdoutContains(t, deps, "安装 npm assets: left-pad 1.3.0 2 个")
+	assertStdoutContains(t, deps, "执行命令: npm config get cache")
+}
+
+func TestInstallNPMAssetsFailsWhenIndexMissing(t *testing.T) {
+	dir := t.TempDir()
+	lockfile := filepath.Join(dir, "package-lock.json")
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
+	if err := os.WriteFile(lockfile, []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	cfg := Config{GiteaURL: server.URL, Owner: "shared", Username: "u", Token: "t"}
+	err := InstallNPMAssets(context.Background(), lockfile, cfg, &fakeDeps{})
+	if err == nil || !strings.Contains(err.Error(), "npm 包缺少 asset 索引: left-pad 1.3.0") {
+		t.Fatalf("expected missing index error, got %v", err)
+	}
+}
+
+func TestRunNPMInstallRunsNPMCIThenInstallsAssets(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
+	if err := os.WriteFile("package-lock.json", []byte(lock), 0644); err != nil {
+		t.Fatal(err)
+	}
+	index := NPMAssetIndex{Schema: 1, Manager: "npm", Name: "left-pad", Version: "1.3.0", OS: runtime.GOOS, Arch: runtime.GOARCH, Assets: []NPMAsset{}}
+	indexData, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/packages/shared/generic/npm-asset-index-left-pad/1.3.0+"+runtime.GOOS+"."+runtime.GOARCH+"/assets.json" {
+			t.Fatalf("bad path: %s", r.URL.Path)
+		}
+		w.Write(indexData)
+	}))
+	defer server.Close()
+	t.Setenv("PKGCOL_GITEA_URL", server.URL)
+	t.Setenv("PKGCOL_GITEA_OWNER", "shared")
+	t.Setenv("PKGCOL_GITEA_USERNAME", "u")
+	t.Setenv("PKGCOL_GITEA_TOKEN", "t")
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		if call.Name != "npm" || !reflect.DeepEqual(call.Args, []string{"ci", "--ignore-scripts"}) {
+			t.Fatalf("unexpected command: %#v", call)
+		}
+		return "", nil
+	}}
+	if err := Run([]string{"npm", "install"}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(deps.calls) != 1 || deps.calls[0].Name != "npm" || !reflect.DeepEqual(deps.calls[0].Args, []string{"ci", "--ignore-scripts"}) {
+		t.Fatalf("bad command calls: %#v", deps.calls)
+	}
+	assertStdoutContains(t, deps, "执行命令: npm ci --ignore-scripts")
+}
+
 func TestUploadGoUsesHTTPPutAndSkipsConflict(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "deps.pkgcol.tar.gz")
@@ -427,6 +677,10 @@ func TestRunHelpPrintsUsage(t *testing.T) {
 	assertStdoutContains(t, deps, "Example: pkgcol upload deps.pkgcol.tar.gz")
 	assertStdoutContains(t, deps, "Configure user-level package registry settings for intranet use.")
 	assertStdoutContains(t, deps, "Example: pkgcol init npm https://gitea.local")
+	assertStdoutContains(t, deps, "assets install <package-lock.json>")
+	assertStdoutContains(t, deps, "Example: pkgcol assets install package-lock.json")
+	assertStdoutContains(t, deps, "npm install")
+	assertStdoutContains(t, deps, "Example: pkgcol npm install")
 }
 
 func TestRunSubcommandHelpReturnsSuccess(t *testing.T) {

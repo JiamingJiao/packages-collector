@@ -32,6 +32,8 @@ func registryURL(cfg Config, manager string) string {
 		return base + "/api/packages/" + url.PathEscape(cfg.Owner) + "/go/upload"
 	case "conda":
 		return base + "/api/packages/" + url.PathEscape(cfg.Owner) + "/conda"
+	case "generic":
+		return base + "/api/packages/" + url.PathEscape(cfg.Owner) + "/generic"
 	default:
 		return base
 	}

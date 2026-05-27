@@ -17,6 +17,7 @@
 - `./test-playground`用于测试, 可以在其中创建模拟项目, 下载包.
 - 测试辅助脚本放在`./tests`.
 - Miniforge 和测试用 Conda 环境按用户级正常安装使用, 不安装到本项目目录.
+- 在 Windows PowerShell 中运行 `.ps1` 脚本时, 用 UTF-8 读取脚本内容后执行, 不依赖 `pwsh`.
 
 
 ## Maintain Context
