@@ -51,7 +51,7 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 	packages := make([]Package, 0, len(items))
 	for _, it := range items {
 		before, _ := filepath.Glob(filepath.Join(staging, "*.tgz"))
-		if _, err := runCommand(ctx, deps, staging, nil, "npm", "pack", it.Name+"@"+it.Version, "--prefer-offline"); err != nil {
+		if _, err := runCommand(ctx, deps, staging, nil, "npm", "pack", it.Name+"@"+it.Version); err != nil {
 			return collectResult{}, err
 		}
 		tgz, err := newestTGZ(staging, before)

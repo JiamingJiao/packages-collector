@@ -49,7 +49,7 @@
 - [x] `collect` 支持 npm 真实包文件收集.
 - [x] `upload` 支持 npm 包上传到 Gitea Package Registry.
 - [x] `collect` 默认读取 `package-lock.json`, `package.json` 只作为显式求解入口, 并在隔离目录运行 `npm install --package-lock-only --ignore-scripts` 生成 lockfile.
-- [x] npm 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [x] npm collect 的 `npm pack` 阶段不传 `--prefer-offline`, 避免本地 npm metadata 过期时误报版本不存在.
 
 - [x] `collect` 支持通过隔离的真实 `npm ci` 捕获 npm tarball 之外产生的 `package-overlay` 和 `cache-overlay` assets.
 - [x] npm assets 按 `sha256` 内容寻址去重.

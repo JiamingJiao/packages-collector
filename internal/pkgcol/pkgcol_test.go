@@ -194,7 +194,7 @@ func TestRunCollectNPMVerboseShowsAssetFileProgress(t *testing.T) {
 		if call.Name == "npm" && call.Args[0] == "ci" {
 			return "", writeTestNPMInstall(call)
 		}
-		if call.Name != "npm" || !reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0", "--prefer-offline"}) {
+		if call.Name != "npm" || !reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0"}) {
 			t.Fatalf("unexpected command: %#v", call)
 		}
 		filename := "left-pad-1.3.0.tgz"
@@ -226,7 +226,7 @@ func TestCollectNPMExplicitPackageJSONGeneratesLockfileInIsolatedDir(t *testing.
 			return "", os.WriteFile(filepath.Join(call.Dir, "package-lock.json"), []byte(lock), 0644)
 		case call.Name == "npm" && call.Args[0] == "ci":
 			return "", writeTestNPMInstall(call)
-		case call.Name == "npm" && reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0", "--prefer-offline"}):
+		case call.Name == "npm" && reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0"}):
 			filename := "left-pad-1.3.0.tgz"
 			return filename, os.WriteFile(filepath.Join(call.Dir, filename), []byte("tgz"), 0644)
 		default:
