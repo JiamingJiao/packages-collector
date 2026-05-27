@@ -19,7 +19,7 @@ type goDownload struct {
 }
 
 func collectGo(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
-	items, err := loadGoDownloads(ctx, file, deps)
+	items, err := loadGoDownloads(ctx, file, staging, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -51,8 +51,8 @@ func collectGo(ctx context.Context, file string, staging string, baseline baseli
 	return collectResult{Packages: packages, Files: files}, nil
 }
 
-// loadGoDownloads 读取 go mod download JSON, 输入参数为上下文, go.mod 路径和依赖, 输出模块下载信息.
-func loadGoDownloads(ctx context.Context, file string, deps Deps) ([]goDownload, error) {
+// loadGoDownloads 读取 go mod download JSON, 输入参数为上下文, go.mod 路径, 暂存目录和依赖, 输出模块下载信息.
+func loadGoDownloads(ctx context.Context, file string, staging string, deps Deps) ([]goDownload, error) {
 	if file == "" {
 		file = "go.mod"
 	}
@@ -60,10 +60,23 @@ func loadGoDownloads(ctx context.Context, file string, deps Deps) ([]goDownload,
 	if err != nil {
 		return nil, err
 	}
-	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+	if err := infof(deps, "读取包管理清单: %s", abs); err != nil {
 		return nil, err
 	}
-	out, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "go", "mod", "download", "-json", "all")
+	projectDir := filepath.Join(staging, "go-project")
+	if err := os.MkdirAll(projectDir, 0755); err != nil {
+		return nil, err
+	}
+	if err := copyFile(filepath.Join(projectDir, "go.mod"), abs); err != nil {
+		return nil, err
+	}
+	goSum := filepath.Join(filepath.Dir(abs), "go.sum")
+	if _, err := os.Stat(goSum); err == nil {
+		if err := copyFile(filepath.Join(projectDir, "go.sum"), goSum); err != nil {
+			return nil, err
+		}
+	}
+	out, err := runCommand(ctx, deps, projectDir, nil, "go", "mod", "download", "-json", "all")
 	if err != nil {
 		return nil, err
 	}

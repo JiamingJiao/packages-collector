@@ -84,7 +84,6 @@ func detectManager(file string) (string, error) {
 	}
 	candidates := []struct{ file, manager string }{
 		{"package-lock.json", "npm"},
-		{"package.json", "npm"},
 		{"requirements.txt", "pypi"},
 		{"go.mod", "go"},
 		{"environment.yml", "conda"},

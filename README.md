@@ -9,6 +9,14 @@
 - Go.
 - Conda.
 
+## Build
+
+Build the CLI from the repository root:
+
+```bash
+go build ./cmd/pkgcol
+```
+
 ## Workflow
 
 1. Collect dependencies on a machine with internet access:

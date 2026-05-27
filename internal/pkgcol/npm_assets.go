@@ -51,10 +51,10 @@ func collectNPMAssets(ctx context.Context, lockfile string, staging string, item
 	if err := prepareNPMInstallProject(lockfile, realDir); err != nil {
 		return nil, nil, err
 	}
-	if _, err := runCommand(ctx, deps, ignoreDir, []string{"NPM_CONFIG_CACHE=" + ignoreCache}, "npm", "ci", "--ignore-scripts"); err != nil {
+	if _, err := runCommand(ctx, deps, ignoreDir, []string{"NPM_CONFIG_CACHE=" + ignoreCache}, "npm", "ci", "--ignore-scripts", "--prefer-offline"); err != nil {
 		return nil, nil, err
 	}
-	if _, err := runCommand(ctx, deps, realDir, []string{"NPM_CONFIG_CACHE=" + realCache}, "npm", "ci", "--foreground-scripts"); err != nil {
+	if _, err := runCommand(ctx, deps, realDir, []string{"NPM_CONFIG_CACHE=" + realCache}, "npm", "ci", "--foreground-scripts", "--prefer-offline"); err != nil {
 		return nil, nil, err
 	}
 	ignoreNodeModules, err := snapshotDir(filepath.Join(ignoreDir, "node_modules"))

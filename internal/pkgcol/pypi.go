@@ -9,20 +9,18 @@ import (
 )
 
 func collectPyPI(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
-	if file == "" {
-		file = "requirements.txt"
-	}
-	abs, err := filepath.Abs(file)
+	req, err := preparePyPIRequirements(ctx, file, staging, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
-	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+	downloadDir := filepath.Join(staging, "pypi-download")
+	if err := os.MkdirAll(downloadDir, 0755); err != nil {
 		return collectResult{}, err
 	}
-	if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "python", "-m", "pip", "download", "--dest", staging, "-r", abs); err != nil {
+	if _, err := runCommand(ctx, deps, staging, nil, "python", "-m", "pip", "download", "--dest", downloadDir, "-r", req); err != nil {
 		return collectResult{}, err
 	}
-	matches, err := packageFiles(staging, []string{".whl", ".tar.gz", ".zip"})
+	matches, err := packageFiles(downloadDir, []string{".whl", ".tar.gz", ".zip"})
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -45,6 +43,32 @@ func collectPyPI(ctx context.Context, file string, staging string, baseline base
 		packages = append(packages, Package{Manager: "pypi", Name: name, Version: version, Filename: archiveName, Metadata: map[string]string{}})
 	}
 	return collectResult{Packages: packages, Files: files}, nil
+}
+
+// preparePyPIRequirements 准备 pip download 使用的 requirements, 输入参数为上下文, 文件路径, 暂存目录和依赖, 输出 requirements 绝对路径.
+func preparePyPIRequirements(ctx context.Context, file string, staging string, deps Deps) (string, error) {
+	if file == "" {
+		req := filepath.Join(staging, "requirements-freeze.txt")
+		out, err := runCommand(ctx, deps, staging, nil, "python", "-m", "pip", "freeze")
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(req, []byte(out), 0644); err != nil {
+			return "", err
+		}
+		if err := infof(deps, "生成包管理清单: %s", req); err != nil {
+			return "", err
+		}
+		return req, nil
+	}
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return "", err
+	}
+	if err := infof(deps, "读取包管理清单: %s", abs); err != nil {
+		return "", err
+	}
+	return abs, nil
 }
 
 func packageFiles(dir string, suffixes []string) ([]string, error) {

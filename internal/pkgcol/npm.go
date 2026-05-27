@@ -28,7 +28,7 @@ type npmDep struct {
 }
 
 func collectNPM(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
-	abs, err := prepareNPMLock(ctx, file, deps)
+	abs, err := prepareNPMLock(ctx, file, staging, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -51,7 +51,7 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 	packages := make([]Package, 0, len(items))
 	for _, it := range items {
 		before, _ := filepath.Glob(filepath.Join(staging, "*.tgz"))
-		if _, err := runCommand(ctx, deps, staging, nil, "npm", "pack", it.Name+"@"+it.Version); err != nil {
+		if _, err := runCommand(ctx, deps, staging, nil, "npm", "pack", it.Name+"@"+it.Version, "--prefer-offline"); err != nil {
 			return collectResult{}, err
 		}
 		tgz, err := newestTGZ(staging, before)
@@ -68,31 +68,37 @@ func collectNPM(ctx context.Context, file string, staging string, baseline basel
 	return collectResult{Packages: packages, Files: files}, nil
 }
 
-// prepareNPMLock 准备 npm lockfile, 输入参数为上下文, 配置文件路径和依赖, 输出 lockfile 绝对路径.
-func prepareNPMLock(ctx context.Context, file string, deps Deps) (string, error) {
-	lockfile := file
-	if lockfile == "" {
-		if _, err := os.Stat("package-lock.json"); err == nil {
-			lockfile = "package-lock.json"
-		} else {
-			lockfile = "package.json"
-		}
+// prepareNPMLock 准备 npm lockfile, 输入参数为上下文, 配置文件路径, 暂存目录和依赖, 输出 lockfile 绝对路径.
+func prepareNPMLock(ctx context.Context, file string, staging string, deps Deps) (string, error) {
+	if file == "" {
+		file = "package-lock.json"
 	}
-	abs, err := filepath.Abs(lockfile)
+	abs, err := filepath.Abs(file)
 	if err != nil {
 		return "", err
 	}
-	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
-		return "", err
-	}
 	if filepath.Base(abs) == "package.json" {
-		if _, err := runCommand(ctx, deps, filepath.Dir(abs), nil, "npm", "install", "--package-lock-only", "--ignore-scripts"); err != nil {
+		if err := infof(deps, "读取包管理清单: %s", abs); err != nil {
 			return "", err
 		}
-		abs = filepath.Join(filepath.Dir(abs), "package-lock.json")
-		if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+		solveDir := filepath.Join(staging, "npm-solve")
+		if err := os.MkdirAll(solveDir, 0755); err != nil {
 			return "", err
 		}
+		if err := copyFile(filepath.Join(solveDir, "package.json"), abs); err != nil {
+			return "", err
+		}
+		if _, err := runCommand(ctx, deps, solveDir, nil, "npm", "install", "--package-lock-only", "--ignore-scripts", "--prefer-offline"); err != nil {
+			return "", err
+		}
+		abs = filepath.Join(solveDir, "package-lock.json")
+		if err := infof(deps, "生成包管理清单: %s", abs); err != nil {
+			return "", err
+		}
+		return abs, nil
+	}
+	if err := infof(deps, "读取包管理清单: %s", abs); err != nil {
+		return "", err
 	}
 	return abs, nil
 }

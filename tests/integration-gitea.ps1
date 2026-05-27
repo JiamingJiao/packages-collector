@@ -8,6 +8,7 @@ $BinDir = Join-Path $Playground "bin"
 $FixtureDir = Join-Path $Playground "fixtures"
 $CollectDir = Join-Path $Playground "collect"
 $PkgcolBin = Join-Path $BinDir "pkgcol.exe"
+$PyPIVenv = Join-Path $Playground "pypi-venv"
 $GoBin = if ($env:GO_BIN) { $env:GO_BIN } elseif (Get-Command go -ErrorAction SilentlyContinue) { "go" } else { "C:\Program Files\Go\bin\go.exe" }
 $DefaultCondaPrefix = Join-Path $env:USERPROFILE "miniforge3\envs\pkgcol-integration"
 $PkgcolTestCondaEnvPrefix = if ($env:PKGCOL_TEST_CONDA_ENV_PREFIX) { $env:PKGCOL_TEST_CONDA_ENV_PREFIX } else { $DefaultCondaPrefix }
@@ -18,7 +19,7 @@ $GiteaPort = if ($env:PKGCOL_GITEA_PORT) { $env:PKGCOL_GITEA_PORT } else { "1300
 $GiteaUrl = "http://${GiteaHost}:${GiteaPort}"
 $GiteaTokenFile = Join-Path $RootDir "test-playground\gitea\token-$GiteaUser"
 
-Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path $BinDir, $FixtureDir, $CollectDir
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path $BinDir, $FixtureDir, $CollectDir, $PyPIVenv
 New-Item -ItemType Directory -Force -Path $BinDir, $FixtureDir, $CollectDir | Out-Null
 
 # Write-Log 输出集成测试阶段标题, 输入参数为要显示的文本, 无返回值.
@@ -108,7 +109,9 @@ function New-PyPICollectProject {
 	$pypiDir = Join-Path $CollectDir "pypi"
 	Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Path $pypiDir
 	New-Item -ItemType Directory -Force -Path $pypiDir | Out-Null
-	Set-Content -Encoding ASCII -Path (Join-Path $pypiDir "requirements.txt") -Value "idna==3.7"
+	Invoke-Native { & python -m venv $PyPIVenv } | Out-Null
+	$venvPython = Join-Path $PyPIVenv "Scripts\python.exe"
+	Invoke-Native { & $venvPython -m pip install idna==3.7 } | Out-Null
 }
 
 # New-GoCollectProject 创建 Go collect 测试项目, 无输入参数和输出值.
@@ -185,13 +188,22 @@ Write-Log "collect 并上传 npm 包"
 Invoke-WithEnv @{ NPM_CONFIG_REGISTRY = "https://registry.npmjs.org/" } {
 	& $PkgcolBin collect --output (Join-Path $FixtureDir "npm.pkgcol.tar.gz") npm (Join-Path $CollectDir "npm\package.json")
 }
+if (Test-Path (Join-Path $CollectDir "npm\package-lock.json")) {
+	throw "npm collect 不应在用户项目目录生成 package-lock.json"
+}
 Invoke-Native { & $PkgcolBin upload (Join-Path $FixtureDir "npm.pkgcol.tar.gz") } | Out-Null
 Test-Package npm left-pad 1.3.0
 Invoke-Native { & $PkgcolBin upload (Join-Path $FixtureDir "npm.pkgcol.tar.gz") } | Out-Null
 
 Write-Log "collect 并上传 PyPI 包"
-Invoke-WithEnv @{ PIP_INDEX_URL = "https://pypi.org/simple"; PIP_DISABLE_PIP_VERSION_CHECK = "1" } {
-	& $PkgcolBin collect --output (Join-Path $FixtureDir "pypi.pkgcol.tar.gz") pypi (Join-Path $CollectDir "pypi\requirements.txt")
+$venvScripts = Join-Path $PyPIVenv "Scripts"
+Invoke-WithEnv @{ PATH = $venvScripts + [IO.Path]::PathSeparator + $env:PATH; VIRTUAL_ENV = $PyPIVenv; PIP_INDEX_URL = "https://pypi.org/simple"; PIP_DISABLE_PIP_VERSION_CHECK = "1" } {
+	Push-Location (Join-Path $CollectDir "pypi")
+	try {
+		& $PkgcolBin collect --output (Join-Path $FixtureDir "pypi.pkgcol.tar.gz") pypi
+	} finally {
+		Pop-Location
+	}
 }
 Invoke-Native { & $PkgcolBin upload (Join-Path $FixtureDir "pypi.pkgcol.tar.gz") } | Out-Null
 Test-Package pypi idna 3.7
@@ -200,6 +212,9 @@ Invoke-Native { & $PkgcolBin upload (Join-Path $FixtureDir "pypi.pkgcol.tar.gz")
 Write-Log "collect 并上传 Go 包"
 Invoke-WithEnv @{ GOPROXY = "https://proxy.golang.org,direct"; GOSUMDB = "sum.golang.org" } {
 	& $PkgcolBin collect --output (Join-Path $FixtureDir "go.pkgcol.tar.gz") go (Join-Path $CollectDir "go\go.mod")
+}
+if (Test-Path (Join-Path $CollectDir "go\go.sum")) {
+	throw "Go collect 不应在用户项目目录生成 go.sum"
 }
 Invoke-Native { & $PkgcolBin upload (Join-Path $FixtureDir "go.pkgcol.tar.gz") } | Out-Null
 Test-Package go "github.com%2Fpkg%2Ferrors" v0.9.1

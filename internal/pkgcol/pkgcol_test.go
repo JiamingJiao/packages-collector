@@ -165,13 +165,51 @@ func TestCollectNPMCreatesArchiveFromLockfile(t *testing.T) {
 		t.Fatalf("bad manifest: %#v", manifest)
 	}
 	assertStdoutContains(t, deps, "包管理器: npm")
-	assertStdoutContains(t, deps, "读取配置文件: "+filepath.Join(dir, "package-lock.json"))
+	assertStdoutContains(t, deps, "读取包管理清单: "+filepath.Join(dir, "package-lock.json"))
 	assertStdoutContains(t, deps, "执行命令: npm ci --ignore-scripts")
 	assertStdoutContains(t, deps, "执行命令: npm ci --foreground-scripts")
 	assertStdoutContains(t, deps, "执行命令: npm pack left-pad@1.3.0")
 	assertStdoutContains(t, deps, "left-pad-1.3.0.tgz")
 	assertStdoutContains(t, deps, "纳入归档: npm left-pad 1.3.0 npm/left-pad-1.3.0.tgz")
 	assertStdoutContains(t, deps, "写入归档: "+out)
+}
+
+func TestCollectNPMExplicitPackageJSONGeneratesLockfileInIsolatedDir(t *testing.T) {
+	dir := t.TempDir()
+	packageJSON := filepath.Join(dir, "package.json")
+	if err := os.WriteFile(packageJSON, []byte(`{"name":"demo","private":true,"dependencies":{"left-pad":"1.3.0"}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lock := `{"lockfileVersion":3,"packages":{"":{"name":"demo","dependencies":{"left-pad":"1.3.0"}},"node_modules/left-pad":{"version":"1.3.0"}}}`
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		switch {
+		case call.Name == "npm" && reflect.DeepEqual(call.Args, []string{"install", "--package-lock-only", "--ignore-scripts", "--prefer-offline"}):
+			if call.Dir == dir {
+				t.Fatal("npm install should not run in user project directory")
+			}
+			return "", os.WriteFile(filepath.Join(call.Dir, "package-lock.json"), []byte(lock), 0644)
+		case call.Name == "npm" && call.Args[0] == "ci":
+			return "", writeTestNPMInstall(call)
+		case call.Name == "npm" && reflect.DeepEqual(call.Args, []string{"pack", "left-pad@1.3.0", "--prefer-offline"}):
+			filename := "left-pad-1.3.0.tgz"
+			return filename, os.WriteFile(filepath.Join(call.Dir, filename), []byte("tgz"), 0644)
+		default:
+			t.Fatalf("unexpected command: %#v", call)
+			return "", nil
+		}
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "npm", File: packageJSON, Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "package-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("user project package-lock.json was created or stat failed: %v", err)
+	}
+	_, files := readTestArchive(t, out)
+	assertHasFile(t, files, "npm/left-pad-1.3.0.tgz")
+	assertStdoutContains(t, deps, "读取包管理清单: "+packageJSON)
+	assertStdoutContains(t, deps, "生成包管理清单: ")
+	assertStdoutContains(t, deps, "执行命令: npm install --package-lock-only --ignore-scripts --prefer-offline")
 }
 
 func TestCollectNPMBaselineManifestSkipsExistingPackage(t *testing.T) {
@@ -228,7 +266,7 @@ func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
 	}
 	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
 		want := []string{"-m", "pip", "download", "--dest"}
-		if call.Name != "python" || !reflect.DeepEqual(call.Args[:4], want) || call.Args[5] != "-r" || call.Args[6] != req {
+		if call.Name != "python" || !reflect.DeepEqual(call.Args[:4], want) || call.Args[5] != "-r" || call.Args[6] != req || call.Dir == dir {
 			t.Fatalf("unexpected command: %#v", call)
 		}
 		return "", os.WriteFile(filepath.Join(call.Args[4], "requests-2.31.0-py3-none-any.whl"), []byte("wheel"), 0644)
@@ -243,10 +281,54 @@ func TestCollectPyPIUsesRequirementsAndCollectsArtifacts(t *testing.T) {
 		t.Fatalf("bad package: %#v", got)
 	}
 	assertStdoutContains(t, deps, "包管理器: pypi")
-	assertStdoutContains(t, deps, "读取配置文件: "+req)
+	assertStdoutContains(t, deps, "读取包管理清单: "+req)
 	assertStdoutContains(t, deps, "执行命令: python -m pip download --dest")
 	assertStdoutContains(t, deps, "纳入归档: pypi requests 2.31.0 pypi/requests-2.31.0-py3-none-any.whl")
 	assertStdoutContains(t, deps, "写入归档: "+out)
+}
+
+func TestCollectPyPIWithoutFileFreezesPinnedRequirements(t *testing.T) {
+	dir := t.TempDir()
+	old, _ := os.Getwd()
+	defer os.Chdir(old)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
+		switch {
+		case call.Name == "python" && reflect.DeepEqual(call.Args, []string{"-m", "pip", "freeze"}):
+			if call.Dir == dir {
+				t.Fatal("pip freeze should run in isolated directory")
+			}
+			return "idna==3.7\n", nil
+		case call.Name == "python" && len(call.Args) == 7 && reflect.DeepEqual(call.Args[:4], []string{"-m", "pip", "download", "--dest"}) && call.Args[5] == "-r":
+			if call.Dir == dir {
+				t.Fatal("pip download should run in isolated directory")
+			}
+			data, err := os.ReadFile(call.Args[6])
+			if err != nil {
+				return "", err
+			}
+			if string(data) != "idna==3.7\n" {
+				t.Fatalf("bad frozen requirements: %q", data)
+			}
+			return "", os.WriteFile(filepath.Join(call.Args[4], "idna-3.7-py3-none-any.whl"), []byte("wheel"), 0644)
+		default:
+			t.Fatalf("unexpected command: %#v", call)
+			return "", nil
+		}
+	}}
+	out := filepath.Join(dir, "deps.pkgcol.tar.gz")
+	if err := Collect(context.Background(), CollectOptions{Manager: "pypi", Output: out}, deps); err != nil {
+		t.Fatal(err)
+	}
+	manifest, files := readTestArchive(t, out)
+	assertHasFile(t, files, "pypi/idna-3.7-py3-none-any.whl")
+	if got := manifest.Packages[0]; got.Name != "idna" || got.Version != "3.7" {
+		t.Fatalf("bad package: %#v", got)
+	}
+	assertStdoutContains(t, deps, "执行命令: python -m pip freeze")
+	assertStdoutContains(t, deps, "生成包管理清单: ")
 }
 
 func TestCollectPyPIBaselineManifestSkipsExistingFilename(t *testing.T) {
@@ -264,7 +346,7 @@ func TestCollectPyPIBaselineManifestSkipsExistingFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
-		if call.Name != "python" || call.Args[5] != "-r" || call.Args[6] != req {
+		if call.Name != "python" || call.Args[5] != "-r" || call.Args[6] != req || call.Dir == dir {
 			t.Fatalf("unexpected command: %#v", call)
 		}
 		if err := os.WriteFile(filepath.Join(call.Args[4], "requests-2.31.0-py3-none-any.whl"), []byte("wheel"), 0644); err != nil {
@@ -299,7 +381,7 @@ func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := &fakeDeps{handler: func(call commandCall) (string, error) {
-		if call.Name != "go" || !reflect.DeepEqual(call.Args, []string{"mod", "download", "-json", "all"}) || call.Dir != dir {
+		if call.Name != "go" || !reflect.DeepEqual(call.Args, []string{"mod", "download", "-json", "all"}) || call.Dir == dir {
 			t.Fatalf("unexpected command: %#v", call)
 		}
 		data, err := json.Marshal(goDownload{Path: "example.com/mod", Version: "v1.2.3", Zip: zipPath})
@@ -315,7 +397,7 @@ func TestCollectGoUsesDownloadJSONZip(t *testing.T) {
 		t.Fatalf("bad package: %#v", got)
 	}
 	assertStdoutContains(t, deps, "包管理器: go")
-	assertStdoutContains(t, deps, "读取配置文件: "+gomod)
+	assertStdoutContains(t, deps, "读取包管理清单: "+gomod)
 	assertStdoutContains(t, deps, "执行命令: go mod download -json all")
 	assertStdoutContains(t, deps, `"Path":"example.com/mod"`)
 	assertStdoutContains(t, deps, "纳入归档: go example.com/mod v1.2.3 go/example.com_mod@v1.2.3.zip")
@@ -366,8 +448,8 @@ func TestCollectCondaUsesCacheAndDownloadsMissingPackages(t *testing.T) {
 		t.Fatalf("bad conda package: %#v", got)
 	}
 	assertStdoutContains(t, deps, "包管理器: conda")
-	assertStdoutContains(t, deps, "读取配置文件: conda list --explicit")
 	assertStdoutContains(t, deps, "执行命令: conda list --explicit")
+	assertStdoutContains(t, deps, "生成包管理清单: ")
 	assertStdoutContains(t, deps, "执行命令: conda info --json")
 	assertStdoutContains(t, deps, "执行命令: conda create --download-only --yes --prefix")
 	assertStdoutContains(t, deps, "纳入归档: conda cached-pkg 1.0.0 conda/cached-pkg-1.0.0-0.conda")

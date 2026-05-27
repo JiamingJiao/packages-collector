@@ -29,7 +29,7 @@ type condaPackage struct {
 
 // collectConda 从 Conda explicit 清单收集真实包文件, 输入参数为上下文, 清单路径, 临时目录和依赖, 输出收集结果和错误.
 func collectConda(ctx context.Context, file string, staging string, baseline baselineSet, deps Deps) (collectResult, error) {
-	explicit, err := loadCondaExplicit(ctx, file, deps)
+	explicit, err := loadCondaExplicit(ctx, file, staging, deps)
 	if err != nil {
 		return collectResult{}, err
 	}
@@ -59,11 +59,11 @@ func collectConda(ctx context.Context, file string, staging string, baseline bas
 	}
 	missing := missingCondaPackages(packages, info.PkgsDirs)
 	if len(missing) > 0 {
-		spec := filepath.Join(staging, "conda-explicit.txt")
+		spec := filepath.Join(staging, "conda-missing-explicit.txt")
 		if err := writeCondaExplicit(spec, missing); err != nil {
 			return collectResult{}, err
 		}
-		if _, err := runCommand(ctx, deps, "", nil, "conda", "create", "--download-only", "--yes", "--prefix", filepath.Join(staging, "conda-download"), "--file", spec); err != nil {
+		if _, err := runCommand(ctx, deps, staging, nil, "conda", "create", "--download-only", "--yes", "--prefix", filepath.Join(staging, "conda-download"), "--file", spec); err != nil {
 			return collectResult{}, err
 		}
 	}
@@ -91,19 +91,27 @@ func collectConda(ctx context.Context, file string, staging string, baseline bas
 	return collectResult{Packages: resultPackages, Files: files}, nil
 }
 
-// loadCondaExplicit 读取 Conda explicit 清单, 输入参数为上下文, 清单路径和依赖, 输出清单文本和错误.
-func loadCondaExplicit(ctx context.Context, file string, deps Deps) (string, error) {
+// loadCondaExplicit 读取 Conda explicit 清单, 输入参数为上下文, 清单路径, 暂存目录和依赖, 输出清单文本和错误.
+func loadCondaExplicit(ctx context.Context, file string, staging string, deps Deps) (string, error) {
 	if file == "" {
-		if err := infof(deps, "读取配置文件: conda list --explicit"); err != nil {
+		out, err := runCommand(ctx, deps, staging, nil, "conda", "list", "--explicit")
+		if err != nil {
 			return "", err
 		}
-		return runCommand(ctx, deps, "", nil, "conda", "list", "--explicit")
+		explicit := filepath.Join(staging, "conda-explicit.txt")
+		if err := os.WriteFile(explicit, []byte(out), 0644); err != nil {
+			return "", err
+		}
+		if err := infof(deps, "生成包管理清单: %s", explicit); err != nil {
+			return "", err
+		}
+		return out, nil
 	}
 	abs, err := filepath.Abs(file)
 	if err != nil {
 		return "", err
 	}
-	if err := infof(deps, "读取配置文件: %s", abs); err != nil {
+	if err := infof(deps, "读取包管理清单: %s", abs); err != nil {
 		return "", err
 	}
 	data, err := os.ReadFile(abs)

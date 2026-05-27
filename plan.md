@@ -20,19 +20,20 @@
 - [x] `collect` 支持通过 `--baseline-manifest` 提供基线, 只收集基线 manifest 中不存在的包.
 - [ ] 在认证或权限失败时提示 token 需要 Gitea `write:package` 权限.
 - [ ] 统一分类常见上传错误, 包括 `400`, `401`, `403`, `404`, `409`.
-- [x] `collect` 输出读取的包管理配置文件, 包括 `package-lock.json`, `package.json`, `requirements.txt`, `go.mod` 和 Conda explicit 清单.
+- [x] `collect` 输出读取或生成的包管理清单路径.
 - [x] `collect` 和 `upload` 输出正在执行的外部命令.
 - [x] `collect` 和 `upload` 实时输出外部命令的 stdout 和 stderr.
 - [x] `collect` 输出识别到的包管理器和写入的归档路径.
 - [x] `upload` 输出读取的归档路径和 `manifest.json` 中的包数量.
 - [x] `collect` 和 `upload` 输出当前纳入归档或上传的包.
 - [x] `pkgcol --help` 输出英文顶层用法, 命令作用和每个命令示例, 子命令 `--help` 输出英文参数说明.
+- [x] README 提供从仓库根目录编译 CLI 的指引.
 - [x] Windows 特有脚本 `.cmd`, `.bat`, `.ps1` 使用 CRLF 换行, 其他文本默认使用 LF.
 - [ ] 同时支持 Linux 和 Windows.
 
 ## 公用架构
 
-- [x] `collect` 负责调用包管理器能力收集真实包文件并写入归档.
+- [x] `collect` 负责在隔离目录调用包管理器能力收集真实包文件并写入归档, 不修改用户项目目录.
 - [x] `upload` 负责读取归档和 `manifest.json`, 不依赖联网机器上的项目目录.
 - [ ] 保持 `upload` 不重新解析项目依赖文件.
 - [x] 增量收集的基线由用户显式提供, 工具不在本地保存历史状态.
@@ -40,13 +41,14 @@
 
 ## 公用方案
 
-- [ ] 最终版支持所有包管理器优先复用 cache 中已有的真实包文件, 找不到时用对应包管理器下载后再收集.
+- [x] 最终版支持所有包管理器在隔离目录优先复用 cache 中已有的真实包文件, 找不到时用对应包管理器下载后再收集.
 
 ## npm 方案
 
 - [x] `collect` 支持 npm 真实包文件收集.
 - [x] `upload` 支持 npm 包上传到 Gitea Package Registry.
-- [ ] npm 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [x] `collect` 默认读取 `package-lock.json`, `package.json` 只作为显式求解入口, 并在隔离目录运行 `npm install --package-lock-only --ignore-scripts` 生成 lockfile.
+- [x] npm 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
 
 - [x] `collect` 支持通过隔离的真实 `npm ci` 捕获 npm tarball 之外产生的 `package-overlay` 和 `cache-overlay` assets.
 - [x] npm assets 按 `sha256` 内容寻址去重.
@@ -60,13 +62,14 @@
 
 - [x] `collect` 支持 PyPI 真实包文件收集.
 - [x] `upload` 支持 PyPI 包上传到 Gitea Package Registry.
-- [ ] PyPI 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [x] `collect` 未指定文件时执行 `python -m pip freeze` 生成临时 pinned requirements, 再调用 `pip download` 收集当前环境中的直接和间接依赖.
+- [x] PyPI 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
 
 ## Go 方案
 
 - [x] `collect` 支持 Go 真实包文件收集.
 - [x] `upload` 支持 Go 包上传到 Gitea Package Registry.
-- [ ] Go 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
+- [x] Go 遵循公用 cache 优先, 找不到时下载的最终版收集逻辑.
 
 ## Conda 方案
 
